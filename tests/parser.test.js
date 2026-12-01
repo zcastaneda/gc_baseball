@@ -264,3 +264,70 @@ test('strictly excludes non-games and discriminates regular games vs scrimmages'
   assert.equal(boxRows[1].stat_group, 'pitching');
   assert.equal(boxRows[1].pitches, 74);
 });
+
+test('falls back to JSON-stringified /events pitch stream when /plays lacks pitches and backfills Box Score pitches', () => {
+  const payloads = [
+    {
+      url: 'https://api.team-manager.gc.com/teams/team-1/players',
+      data: [
+        { id: 'bat-1', first_name: 'Marcus', last_name: 'Vance' },
+        { id: 'pit-1', first_name: 'Mateo', last_name: 'Alvarez' }
+      ]
+    },
+    {
+      // /plays returns PA summary without pitch details
+      url: 'https://api.team-manager.gc.com/game-stream-processing/game-xyz999/plays',
+      data: {
+        plays: [
+          {
+            inning: 1,
+            half: 'Top',
+            batter_id: 'bat-1',
+            pitcher_id: 'pit-1',
+            final_details: ['${bat-1} strikes out swinging.']
+          }
+        ]
+      }
+    },
+    {
+      // /events contains stringified event_data JSON with actual pitch calls
+      url: 'https://api.team-manager.gc.com/game-streams/game-xyz999/events',
+      data: [
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter_id: 'bat-1', pitcher_id: 'pit-1', pitch_result: 'ball', pitch_type: 'Fastball', velocity_mph: 80 } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter_id: 'bat-1', pitcher_id: 'pit-1', pitch_result: 'called_strike', pitch_type: 'Fastball', velocity_mph: 81 } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter_id: 'bat-1', pitcher_id: 'pit-1', pitch_result: 'foul_ball', pitch_type: 'Slider', velocity_mph: 71 } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter_id: 'bat-1', pitcher_id: 'pit-1', pitch_result: 'swing_and_miss', pitch_type: 'Slider', velocity_mph: 70 } }) }
+      ]
+    }
+  ];
+
+  const parsed = GCParser.parseGameChangerPayloads(payloads, { game_date: '2026-05-10' });
+  assert.equal(parsed.pitches.length, 4);
+  assert.equal(parsed.game.total_pitches, 4);
+  assert.equal(parsed.pitches[0].pitch_result, 'Ball');
+  assert.equal(parsed.pitches[3].pitch_result, 'Swinging Strike');
+
+  // Box Score pitch parsing from combined P-S, footnotes, and pitch-log backfill
+  const footnotes = GCParser.parsePitchingFootnotes('Pitches-strikes: Cooper Hayes 42-29, Riley Grant 18-11');
+  assert.equal(footnotes['cooper hayes'].pitches, 42);
+  assert.equal(footnotes['cooper hayes'].strikes, 29);
+
+  const rawBox = GCParser.normalizeBoxScoreRows(
+    [
+      { player: 'Mateo Alvarez', IP: '1.0', H: 0, ER: 0, BB: 0, SO: 1 }, // blank pitches -> backfilled from pitch log
+      { player: 'Cooper Hayes', IP: '2.0', H: 1, ER: 0, BB: 1, SO: 3 },  // blank pitches -> backfilled from footnote
+      { player: 'Drew Callahan', IP: '3.0', 'P-S': '51-34', SO: 4 },     // combined P-S column
+      { player: 'Marcus Vance', AB: 1, H: 0, SO: 1 }                     // batter -> backfilled pitches seen
+    ],
+    { game_id: 'game-xyz999', game_date: '2026-05-10' }
+  );
+  const enriched = GCParser.enrichBoxScoreWithPitches(rawBox, parsed.pitches, footnotes);
+
+  assert.equal(enriched.find((r) => r.player === 'Mateo Alvarez').pitches, 4);
+  assert.equal(enriched.find((r) => r.player === 'Mateo Alvarez').strikes, 3);
+  assert.equal(enriched.find((r) => r.player === 'Cooper Hayes').pitches, 42);
+  assert.equal(enriched.find((r) => r.player === 'Cooper Hayes').strikes, 29);
+  assert.equal(enriched.find((r) => r.player === 'Drew Callahan').pitches, 51);
+  assert.equal(enriched.find((r) => r.player === 'Drew Callahan').strikes, 34);
+  assert.equal(enriched.find((r) => r.player === 'Marcus Vance').pitches, 4);
+});

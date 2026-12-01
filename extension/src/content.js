@@ -404,7 +404,7 @@
     return false;
   }
 
-  function captureBoxScoreStats(meta) {
+  function captureBoxScoreStats(meta, pitches) {
     let rows = [];
     if (window.GCParser && capturedPayloads.length > 0) {
       rows = window.GCParser.parseBoxScorePayloads(capturedPayloads, meta);
@@ -412,7 +412,44 @@
     if (!rows.length) {
       rows = extractBoxScoreFromDOM(meta);
     }
+    if (window.GCParser && rows.length) {
+      const pageText = (document.querySelector('main') || document.body)?.innerText || '';
+      const footnoteMap = window.GCParser.parsePitchingFootnotes(pageText);
+      rows = window.GCParser.enrichBoxScoreWithPitches(rows, pitches || [], footnoteMap);
+    }
     return rows;
+  }
+
+  /**
+   * Expand collapsed pitch-by-pitch drawers on the Plays tab (if any) so DOM fallback sees every pitch.
+   */
+  async function expandCollapsedPitchRows() {
+    const expanders = Array.from(document.querySelectorAll('button[aria-expanded="false"], [role="button"][aria-expanded="false"]'));
+    let clicked = 0;
+    for (const btn of expanders) {
+      if (clicked >= 60) break;
+      const txt = (btn.textContent || '').trim();
+      if (/pitch|play|detail|inning|view|show/i.test(txt) || txt === '') {
+        try {
+          btn.click();
+          clicked += 1;
+        } catch (_) {}
+      }
+    }
+    if (clicked > 0) {
+      await sleep(500);
+    }
+  }
+
+  function sumBoxScorePitchingPitches(boxRows) {
+    let total = 0;
+    for (const r of boxRows || []) {
+      if (r.stat_group === 'pitching') {
+        const n = Number(r.pitches);
+        if (!isNaN(n) && n > 0) total += n;
+      }
+    }
+    return total;
   }
 
   function captureCurrentGame(preferMode) {
@@ -426,21 +463,30 @@
       }
     }
 
-    if (!result && window.GCParser) {
+    // Fallback or pitch supplement from rendered Plays DOM when API returned 0 pitches
+    if (window.GCParser && (!result || result.pitches.length === 0)) {
       const domText = extractPlaysTextFromDOM();
       const domParsed = window.GCParser.parsePlayByPlayText(domText, {
         ...meta,
         source: 'gc-dom-plays'
       });
-      if (domParsed && (domParsed.plateAppearances.length > 0 || domParsed.pitches.length > 0)) {
+      if (!result && domParsed && (domParsed.plateAppearances.length > 0 || domParsed.pitches.length > 0)) {
         result = domParsed;
+      } else if (result && result.pitches.length === 0 && domParsed && domParsed.pitches.length > 0) {
+        // API gave PAs without pitches, while DOM had the full pitch-by-pitch sequence
+        result.pitches = domParsed.pitches;
+        if (result.plateAppearances.length === 0) {
+          result.plateAppearances = domParsed.plateAppearances;
+        }
+        result.game.total_pitches = domParsed.pitches.length;
       }
     }
 
     const gameMeta = result && result.game ? { ...result.game, game_type: meta.game_type, is_scrimmage: meta.is_scrimmage } : meta;
-    const boxScoreStats = captureBoxScoreStats(gameMeta);
+    const boxScoreStats = captureBoxScoreStats(gameMeta, result ? result.pitches : []);
 
     if (!result && boxScoreStats.length > 0) {
+      const boxPitchTotal = sumBoxScorePitchingPitches(boxScoreStats);
       result = {
         schemaVersion: window.GCParser ? window.GCParser.SCHEMA_VERSION : '1.0.0',
         game: {
@@ -454,7 +500,7 @@
           home_score: 0,
           innings: 0,
           total_pa: 0,
-          total_pitches: 0,
+          total_pitches: boxPitchTotal,
           source: 'gc-box-score',
           synced_at: new Date().toISOString(),
           source_url: meta.source_url
@@ -467,6 +513,9 @@
       result.game.game_type = result.game.game_type || meta.game_type;
       result.game.is_scrimmage = Boolean(result.game.is_scrimmage || meta.is_scrimmage);
       result.boxScoreStats = boxScoreStats;
+      if (!result.game.total_pitches) {
+        result.game.total_pitches = result.pitches.length || sumBoxScorePitchingPitches(boxScoreStats);
+      }
     }
 
     return {
@@ -481,18 +530,34 @@
   async function captureFullGameAutomated() {
     await waitForGameContent(9000);
     await clickGameSubTab('plays');
-    const playsResult = captureCurrentGame();
+    let playsResult = captureCurrentGame();
+
+    // If Plays tab had 0 pitches (e.g. collapsed pitch cards), expand them and re-capture
+    if (!playsResult.ok || !playsResult.data || (playsResult.data.pitches || []).length === 0) {
+      await expandCollapsedPitchRows();
+      const expandedResult = captureCurrentGame();
+      if (expandedResult.ok && expandedResult.data &&
+          ((expandedResult.data.pitches || []).length > ((playsResult.data && playsResult.data.pitches) || []).length)) {
+        playsResult = expandedResult;
+      }
+    }
 
     const clickedBox = await clickGameSubTab('boxscore');
     const meta = (playsResult.data && playsResult.data.game) || extractPageMetadata();
+    const capturedPitches = (playsResult.data && playsResult.data.pitches) || [];
     let boxStats = (playsResult.data && playsResult.data.boxScoreStats) || [];
     if (clickedBox || !boxStats.length) {
-      const freshBox = captureBoxScoreStats(meta);
-      if (freshBox.length > boxStats.length) boxStats = freshBox;
+      const freshBox = captureBoxScoreStats(meta, capturedPitches);
+      if (freshBox.length >= boxStats.length) boxStats = freshBox;
+    } else if (window.GCParser && boxStats.length && capturedPitches.length) {
+      boxStats = window.GCParser.enrichBoxScoreWithPitches(boxStats, capturedPitches, {});
     }
 
     if (playsResult.ok && playsResult.data) {
       playsResult.data.boxScoreStats = boxStats;
+      if (!playsResult.data.game.total_pitches) {
+        playsResult.data.game.total_pitches = capturedPitches.length || sumBoxScorePitchingPitches(boxStats);
+      }
       return playsResult;
     }
 
