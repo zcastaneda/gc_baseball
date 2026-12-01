@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "GameChanger Play-by-Play & Pitch Sync",
+  "version": "1.4.0",
+  "description": "Capture baseball play-by-play and pitch-by-pitch logs from your logged-in GameChanger web session, sync privately to your own Google Sheet via OAuth (drive.file), and explore an interactive analytics dashboard.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "gamechanger-pitch-sync@local.dev",
+      "strict_min_version": "128.0"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "GameChanger Pitch & Play Sync",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "scripts": [
+      "src/sheets-oauth.js",
+      "src/background.js"
+    ]
+  },
+  "permissions": [
+    "identity",
+    "storage",
+    "activeTab",
+    "downloads"
+  ],
+  "host_permissions": [
+    "https://web.gc.com/*",
+    "https://*.gc.com/*",
+    "https://sheets.googleapis.com/*",
+    "https://oauth2.googleapis.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://web.gc.com/*"],
+      "js": ["src/page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://web.gc.com/*"],
+      "js": ["src/parser.js", "src/content.js"],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ]
+}

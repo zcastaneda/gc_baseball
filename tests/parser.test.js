@@ -1,0 +1,266 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const GCParser = require('../extension/src/parser.js');
+
+test('classifies pitch types, results, and velocities accurately', () => {
+  const cs = GCParser.classifyPitch('Strike 1 looking Fastball 81 mph');
+  assert.equal(cs.pitch_result, 'Called Strike');
+  assert.equal(cs.is_strike, true);
+  assert.equal(cs.is_swing, false);
+  assert.equal(cs.pitch_type, 'Fastball');
+  assert.equal(cs.velocity_mph, 81);
+
+  const ss = GCParser.classifyPitch('Strike 2 swinging Slider 68 mph');
+  assert.equal(ss.pitch_result, 'Swinging Strike');
+  assert.equal(ss.is_strike, true);
+  assert.equal(ss.is_swing, true);
+  assert.equal(ss.is_whiff, true);
+  assert.equal(ss.pitch_type, 'Slider');
+  assert.equal(ss.velocity_mph, 68);
+
+  const foul = GCParser.classifyPitch('Foul Changeup 71.5 mph');
+  assert.equal(foul.pitch_result, 'Foul');
+  assert.equal(foul.is_foul, true);
+  assert.equal(foul.is_strike, true);
+  assert.equal(foul.velocity_mph, 71.5);
+
+  const ball = GCParser.classifyPitch('Ball 2 Curveball 64 mph');
+  assert.equal(ball.pitch_result, 'Ball');
+  assert.equal(ball.is_ball, true);
+  assert.equal(ball.is_strike, false);
+});
+
+test('parses GameChanger play-by-play text with accurate count progression and two-strike fouls', () => {
+  const sample = `
+Top 1st
+Pitcher: Dylan Brooks
+Marcus Vance vs Dylan Brooks
+Ball 1 Fastball 76 mph
+Strike 1 looking Fastball 77 mph
+Strike 2 swinging Slider 68 mph
+Foul Fastball 77 mph
+Foul Slider 67 mph
+In play, run(s)
+Marcus Vance doubles on a line drive to left-center field.
+Caleb Ortiz vs Dylan Brooks
+Ball 1 Fastball 75 mph
+Ball 2 Fastball 76 mph
+Ball 3 Changeup 69 mph
+Ball 4 Fastball 75 mph
+Caleb Ortiz walks.
+`;
+
+  const parsed = GCParser.parsePlayByPlayText(sample, {
+    game_id: 'test-game-1',
+    game_date: '2026-04-12',
+    away_team: 'Oakridge Eagles',
+    home_team: 'Westside Wolves'
+  });
+
+  assert.equal(parsed.game.game_id, 'test-game-1');
+  assert.equal(parsed.plateAppearances.length, 2);
+  assert.equal(parsed.pitches.length, 10);
+
+  // First PA: 6 pitches, count stays at 1-2 during two-strike fouls
+  const pa1 = parsed.plateAppearances[0];
+  assert.equal(pa1.batter, 'Marcus Vance');
+  assert.equal(pa1.pitcher, 'Dylan Brooks');
+  assert.equal(pa1.outcome_category, '2B');
+  assert.equal(pa1.batted_ball_type, 'LD');
+  assert.equal(pa1.hit_location, 'LCF');
+  assert.equal(pa1.pitches_in_pa, 6);
+
+  const pa1Pitches = parsed.pitches.filter((p) => p.pa_id === pa1.pa_id);
+  assert.deepEqual(
+    pa1Pitches.map((p) => p.count_before),
+    ['0-0', '1-0', '1-1', '1-2', '1-2', '1-2']
+  );
+
+  // Second PA: 4-pitch walk
+  const pa2 = parsed.plateAppearances[1];
+  assert.equal(pa2.outcome_category, 'BB');
+  assert.equal(pa2.balls, 4);
+  assert.equal(pa2.strikes, 0);
+});
+
+test('parses GameChanger API /plays JSON payload with ${uuid} player template resolution', () => {
+  const payloads = [
+    {
+      url: 'https://api.team-manager.gc.com/teams/team-1/players',
+      data: [
+        { id: 'p-11111111', first_name: 'Liam', last_name: 'Harper' },
+        { id: 'p-22222222', first_name: 'Mateo', last_name: 'Alvarez' }
+      ]
+    },
+    {
+      url: 'https://api.team-manager.gc.com/game-stream-processing/game-abc12345/plays',
+      data: {
+        away_team: { name: 'Eagles' },
+        home_team: { name: 'Wolves' },
+        plays: [
+          {
+            inning: 1,
+            half: 'Top',
+            batter_id: 'p-11111111',
+            pitcher_id: 'p-22222222',
+            outs_before: 0,
+            final_details: ['${p-11111111} homers on a fly ball to center field.'],
+            messages: [
+              { text: 'Strike 1 looking Fastball 81 mph' },
+              { text: 'Ball 1 Curveball 68 mph' },
+              { text: 'In play, run(s)' }
+            ]
+          }
+        ]
+      }
+    }
+  ];
+
+  const parsed = GCParser.parseGameChangerPayloads(payloads, { game_date: '2026-05-01' });
+  assert.equal(parsed.game.game_id, 'game-abc12345');
+  assert.equal(parsed.game.away_team, 'Eagles');
+  assert.equal(parsed.game.away_score, 1);
+  assert.equal(parsed.plateAppearances.length, 1);
+  assert.equal(parsed.plateAppearances[0].batter, 'Liam Harper');
+  assert.equal(parsed.plateAppearances[0].pitcher, 'Mateo Alvarez');
+  assert.equal(parsed.plateAppearances[0].outcome_category, 'HR');
+  assert.equal(parsed.pitches.length, 3);
+  assert.equal(parsed.pitches[0].velocity_mph, 81);
+});
+
+test('computes pitcher, batter, count matrix, and CSV exports cleanly', () => {
+  const sampleCode = fs.readFileSync(path.join(__dirname, '../dashboard/sample-data.js'), 'utf8');
+  const sandbox = { GCParser };
+  const fn = new Function('self', sampleCode);
+  fn(sandbox);
+
+  const data = sandbox.GCSampleData.buildSampleDataset(GCParser);
+  assert.equal(data.games.length, 3);
+  assert.ok(data.plateAppearances.length >= 60, 'Expected >= 60 sample PAs');
+  assert.ok(data.pitches.length >= 180, 'Expected >= 180 sample pitches');
+
+  const analytics = GCParser.computeAnalytics(data.games, data.plateAppearances, data.pitches);
+  assert.ok(analytics.kpis.strikePct > 50 && analytics.kpis.strikePct < 85);
+  assert.ok(analytics.pitchers.length >= 5);
+  assert.ok(analytics.batters.length >= 15);
+  assert.ok(analytics.countMatrix['0-0'].pitches === data.plateAppearances.length);
+
+  const csv = GCParser.toCSV(data.pitches.slice(0, 5));
+  const csvLines = csv.split('\r\n');
+  assert.equal(csvLines.length, 6);
+  assert.ok(csvLines[0].includes('pitch_id,pa_id,game_id'));
+});
+
+test('extension manifest.json is valid Firefox MV3 JSON with gecko ID, identity OAuth, and least-privilege hosts', () => {
+  const extRoot = path.join(__dirname, '../extension');
+  const manifest = JSON.parse(fs.readFileSync(path.join(extRoot, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.ok(manifest.browser_specific_settings && manifest.browser_specific_settings.gecko && manifest.browser_specific_settings.gecko.id);
+  assert.ok(Array.isArray(manifest.background.scripts) && manifest.background.scripts.length >= 2);
+  assert.ok(manifest.permissions.includes('identity'));
+  assert.ok(manifest.host_permissions.includes('https://sheets.googleapis.com/*'));
+  assert.ok(!manifest.host_permissions.includes('https://script.google.com/*'));
+  for (const bgScript of manifest.background.scripts) {
+    assert.ok(fs.existsSync(path.join(extRoot, bgScript)), `Missing ${bgScript}`);
+  }
+  assert.ok(fs.existsSync(path.join(extRoot, manifest.action.default_popup)));
+  for (const cs of manifest.content_scripts) {
+    for (const jsFile of cs.js) {
+      assert.ok(fs.existsSync(path.join(extRoot, jsFile)), `Missing ${jsFile}`);
+    }
+  }
+  for (const iconPath of Object.values(manifest.icons)) {
+    assert.ok(fs.existsSync(path.join(extRoot, iconPath)), `Missing ${iconPath}`);
+  }
+});
+
+test('sheets-oauth uses strictly drive.file scope and merges games idempotently', () => {
+  const SheetsOAuth = require('../extension/src/sheets-oauth.js');
+  assert.equal(SheetsOAuth.SCOPE, 'https://www.googleapis.com/auth/drive.file');
+
+  const createBody = SheetsOAuth.buildSpreadsheetCreateBody('My 2026 Baseball Log');
+  assert.equal(createBody.properties.title, 'My 2026 Baseball Log');
+  assert.deepEqual(
+    createBody.sheets.map((s) => s.properties.title),
+    ['Sheet_Dashboard', 'Games', 'Plate_Appearances', 'Pitches', 'Box_Score_Stats', 'Pitcher_Summary', 'Batter_Summary']
+  );
+
+  // Idempotent merge + safe migration from older 12-column Games header
+  const oldHeaders = [
+    'game_id', 'game_date', 'away_team', 'home_team', 'away_score', 'home_score',
+    'innings', 'total_pa', 'total_pitches', 'source', 'synced_at', 'source_url'
+  ];
+  const headers = SheetsOAuth.HEADERS.Games;
+  const existing = [
+    oldHeaders,
+    ['game-1', '2026-04-01', 'A', 'B', 1, 0, 7, 20, 80, 'old', '', ''],
+    ['game-2', '2026-04-05', 'C', 'D', 4, 3, 7, 30, 110, 'gc', '', '']
+  ];
+  const merged = SheetsOAuth.mergeRowsByGameId(existing, headers, 'game-1', [
+    { game_id: 'game-1', game_date: '2026-04-01', game_type: 'scrimmage', is_scrimmage: true, away_team: 'A', home_team: 'B', away_score: 5, home_score: 2 }
+  ]);
+  assert.equal(merged.length, 3); // header + game-2 + updated game-1
+  const objs = SheetsOAuth.rowsToObjects(merged);
+  assert.equal(objs.find((r) => r.game_id === 'game-2').away_score, 4);
+  assert.equal(objs.find((r) => r.game_id === 'game-1').away_score, 5);
+  assert.equal(objs.find((r) => r.game_id === 'game-1').game_type, 'scrimmage');
+});
+
+test('strictly excludes non-games and discriminates regular games vs scrimmages', () => {
+  const schedPayloads = [
+    {
+      url: 'https://api.team-manager.gc.com/teams/team-abc123/schedule',
+      data: [
+        {
+          event: { id: 'evt-11111111', event_type: 'game', status: 'completed', start: { datetime: '2026-04-12T18:00:00Z' } },
+          pregame_data: { opponent_name: 'Westside Wolves', score: '5-2' }
+        },
+        {
+          event: { id: 'evt-22222222', event_type: 'practice', title: 'Team Practice', start: { datetime: '2026-04-14T18:00:00Z' } }
+        },
+        {
+          event: { id: 'evt-33333333', event_type: 'other', title: 'Team Dinner', start: { datetime: '2026-04-15T18:00:00Z' } }
+        },
+        {
+          event: { id: 'evt-44444444', event_type: 'game', sub_type: ['scrimmage'], status: 'completed', start: { datetime: '2026-04-16T18:00:00Z' } },
+          pregame_data: { opponent_name: 'Eastside Bears (Scrimmage)', score: '4-4' }
+        },
+        {
+          event: { id: 'evt-55555555', event_type: 'game', status: 'canceled', start: { datetime: '2026-04-17T18:00:00Z' } },
+          pregame_data: { opponent_name: 'Rainout Team' }
+        }
+      ]
+    }
+  ];
+  const res = GCParser.extractScheduleFromPayloads(schedPayloads, 'https://web.gc.com/teams/team-abc123/schedule');
+  assert.equal(res.games.length, 2);
+  assert.ok(res.excludedIds.includes('evt-22222222'));
+  assert.ok(res.excludedIds.includes('evt-33333333'));
+  assert.ok(res.excludedIds.includes('evt-55555555'));
+
+  const regular = res.games.find((g) => g.gameId === 'evt-11111111');
+  const scrim = res.games.find((g) => g.gameId === 'evt-44444444');
+  assert.equal(regular.gameType, 'regular');
+  assert.equal(regular.isScrimmage, false);
+  assert.equal(scrim.gameType, 'scrimmage');
+  assert.equal(scrim.isScrimmage, true);
+
+  const boxRows = GCParser.normalizeBoxScoreRows(
+    [
+      { player: 'Marcus Vance', AB: 4, R: 2, H: 3, RBI: 1, BB: 0, SO: 1 },
+      { player: 'Mateo Alvarez', IP: '5.0', H: 3, ER: 1, BB: 1, SO: 7, '#P': 74, S: 52 },
+      { player: 'Totals', AB: 30, H: 10 }
+    ],
+    { game_id: 'evt-44444444', game_date: '2026-04-16', game_type: 'scrimmage', team: 'Oakridge Eagles' }
+  );
+  assert.equal(boxRows.length, 2);
+  assert.equal(boxRows[0].game_type, 'scrimmage');
+  assert.equal(boxRows[0].stat_group, 'batting');
+  assert.equal(boxRows[1].stat_group, 'pitching');
+  assert.equal(boxRows[1].pitches, 74);
+});

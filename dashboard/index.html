@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GameChanger Pitch &amp; Play Analytics Dashboard</title>
+  <meta name="description" content="Interactive baseball play-by-play and pitch-by-pitch analytics dashboard synced with GameChanger and Google Sheets." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">&#9918;</div>
+        <div>
+          <h1>GameChanger Pitch &amp; Play Lab</h1>
+          <p id="source-caption" class="source-caption">Sample 3-Game Season &bull; Connect Google Sheets or Extension for Live Sync</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="source-pills" role="group" aria-label="Data Source">
+          <button id="src-sample" class="pill-btn active" data-source="sample">Sample Data</button>
+          <button id="src-extension" class="pill-btn hidden" data-source="extension">Extension</button>
+          <button id="src-sheets" class="pill-btn" data-source="sheets">Google Sheets</button>
+        </div>
+        <button id="btn-refresh-sheets" class="btn btn-outline btn-sm hidden" title="Pull latest rows from Google Sheets">Refresh Sheet</button>
+        <button id="btn-export-pitches" class="btn btn-outline btn-sm">Export Pitches CSV</button>
+        <button id="btn-theme" class="btn btn-icon" title="Toggle Light / Dark Theme" aria-label="Toggle Theme">&#9680;</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- FILTER BAR -->
+    <section class="filter-bar" aria-label="Analytics Filters">
+      <div class="filter-group">
+        <label for="filter-game-type">Game Type</label>
+        <select id="filter-game-type">
+          <option value="all">All Games</option>
+          <option value="regular">Real Games Only</option>
+          <option value="scrimmage">Scrimmages Only</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label for="filter-game">Game</label>
+        <select id="filter-game"><option value="all">All Games</option></select>
+      </div>
+      <div class="filter-group">
+        <label for="filter-pitcher">Pitcher</label>
+        <select id="filter-pitcher"><option value="all">All Pitchers</option></select>
+      </div>
+      <div class="filter-group">
+        <label for="filter-batter">Batter</label>
+        <select id="filter-batter"><option value="all">All Batters</option></select>
+      </div>
+      <div class="filter-group">
+        <label for="filter-inning">Innings</label>
+        <select id="filter-inning">
+          <option value="all">All Innings</option>
+          <option value="1-3">Early (1–3)</option>
+          <option value="4-6">Middle (4–6)</option>
+          <option value="7+">Late (7+)</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label for="filter-count">Count Situation</label>
+        <select id="filter-count">
+          <option value="all">All Counts</option>
+          <option value="0-0">First Pitch (0-0)</option>
+          <option value="ahead">Pitcher Ahead</option>
+          <option value="behind">Hitter Ahead</option>
+          <option value="two-strike">2-Strike Counts</option>
+          <option value="3-2">Full Count (3-2)</option>
+        </select>
+      </div>
+      <div class="filter-actions">
+        <span id="active-count-chip" class="active-chip hidden"></span>
+        <button id="btn-reset-filters" class="btn btn-ghost btn-sm">Reset</button>
+      </div>
+    </section>
+
+    <!-- KPI RIBBON -->
+    <section class="kpi-grid" aria-label="Key Performance Indicators">
+      <article class="kpi-card">
+        <span class="kpi-label">Total Pitches</span>
+        <strong id="kpi-pitches" class="kpi-value">0</strong>
+        <span id="kpi-pitches-sub" class="kpi-sub">0 Strikes &bull; 0 Balls</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Strike %</span>
+        <strong id="kpi-strike-pct" class="kpi-value">0.0%</strong>
+        <span id="kpi-fp-strike" class="kpi-sub">1st-Pitch Strike: 0.0%</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Whiff % / CSW %</span>
+        <strong id="kpi-whiff-pct" class="kpi-value">0.0%</strong>
+        <span id="kpi-csw-pct" class="kpi-sub">CSW: 0.0%</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Pitches / PA</span>
+        <strong id="kpi-ppa" class="kpi-value">0.00</strong>
+        <span id="kpi-velo" class="kpi-sub">Avg Velo: —</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Batting OPS</span>
+        <strong id="kpi-ops" class="kpi-value">.000</strong>
+        <span id="kpi-slash" class="kpi-sub">.000 / .000 / .000</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Quality AB %</span>
+        <strong id="kpi-qab" class="kpi-value">0.0%</strong>
+        <span id="kpi-kbb" class="kpi-sub">0 K &bull; 0 BB</span>
+      </article>
+    </section>
+
+    <!-- MAIN VIEW NAVIGATION -->
+    <nav class="view-tabs" role="tablist">
+      <button class="view-tab active" data-view="pitching" role="tab" aria-selected="true">Pitching &amp; Count Lab</button>
+      <button class="view-tab" data-view="batting" role="tab" aria-selected="false">Batting &amp; Spray Diamond</button>
+      <button class="view-tab" data-view="pbp" role="tab" aria-selected="false">Play-by-Play &amp; Pitch Log</button>
+      <button class="view-tab" data-view="sync" role="tab" aria-selected="false">Google Sheets Sync &amp; Import</button>
+    </nav>
+
+    <!-- VIEW 1: PITCHING & COUNT LAB -->
+    <section id="view-pitching" class="view-panel active">
+      <div class="two-col">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Pitch Workload &amp; Strike % by Inning</h2>
+              <p class="card-sub">Bars show pitch volume (Strikes + Balls); line tracks inning strike rate.</p>
+            </div>
+          </div>
+          <div id="chart-inning" class="chart-box"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Count Leverage Matrix</h2>
+              <p class="card-sub">Click any count cell (0-0 through 3-2) to filter the entire dashboard.</p>
+            </div>
+            <span class="legend-hint">Cell color = Strike %</span>
+          </div>
+          <div id="count-matrix" class="count-matrix"></div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Pitch Outcome Mix</h2>
+            <p class="card-sub">Distribution across Called Strikes, Swinging Strikes, Fouls, Balls in Play, and Balls.</p>
+          </div>
+        </div>
+        <div id="pitch-mix-bar" class="pitch-mix-wrap"></div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Pitcher Workload &amp; Efficiency</h2>
+            <p class="card-sub">Click any pitcher row to isolate their outing, pitch sequences, and count tendencies.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="pitcher-table">
+            <thead>
+              <tr>
+                <th>Pitcher</th>
+                <th class="num">G</th>
+                <th class="num">BF</th>
+                <th class="num">Pitches</th>
+                <th class="num">Str%</th>
+                <th class="num">FPS%</th>
+                <th class="num">Whiff%</th>
+                <th class="num">CSW%</th>
+                <th class="num">K</th>
+                <th class="num">BB</th>
+                <th class="num">H</th>
+                <th class="num">P/PA</th>
+                <th class="num">Avg / Max Velo</th>
+              </tr>
+            </thead>
+            <tbody id="pitcher-tbody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- VIEW 2: BATTING & SPRAY DIAMOND -->
+    <section id="view-batting" class="view-panel">
+      <div class="two-col batting-grid">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Batted-Ball Spray Tendencies</h2>
+              <p class="card-sub">Field zones from play-by-play descriptions (Hits vs. Outs).</p>
+            </div>
+          </div>
+          <div id="spray-diamond" class="spray-wrap"></div>
+          <div id="trajectory-strip" class="trajectory-strip"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Batter Production Leaderboard</h2>
+              <p class="card-sub">Click a batter to inspect their spray zones and pitch-by-pitch logs.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="batter-table">
+              <thead>
+                <tr>
+                  <th>Batter</th>
+                  <th class="num">PA</th>
+                  <th class="num">AB</th>
+                  <th class="num">H</th>
+                  <th class="num">2B</th>
+                  <th class="num">3B</th>
+                  <th class="num">HR</th>
+                  <th class="num">BB</th>
+                  <th class="num">K</th>
+                  <th class="num">RBI</th>
+                  <th class="num">AVG</th>
+                  <th class="num">OBP</th>
+                  <th class="num">OPS</th>
+                  <th class="num">P/PA</th>
+                  <th class="num">QAB%</th>
+                </tr>
+              </thead>
+              <tbody id="batter-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- VIEW 3: PLAY-BY-PLAY & PITCH LOG -->
+    <section id="view-pbp" class="view-panel">
+      <article class="card">
+        <div class="card-head pbp-head">
+          <div>
+            <h2>Play-by-Play &amp; Pitch Sequence Feed</h2>
+            <p id="pbp-count-label" class="card-sub">Showing 0 plate appearances</p>
+          </div>
+          <div class="pbp-tools">
+            <input id="pbp-search" type="search" placeholder="Search player, outcome, pitch type..." />
+            <div class="pitch-legend">
+              <span><i class="dot dot-ball"></i>Ball</span>
+              <span><i class="dot dot-cs"></i>Called Str</span>
+              <span><i class="dot dot-ss"></i>Swing Str</span>
+              <span><i class="dot dot-foul"></i>Foul</span>
+              <span><i class="dot dot-ip"></i>In Play</span>
+            </div>
+          </div>
+        </div>
+        <div id="pbp-feed" class="pbp-feed"></div>
+      </article>
+    </section>
+
+    <!-- VIEW 4: GOOGLE SHEETS SYNC & IMPORT -->
+    <section id="view-sync" class="view-panel">
+      <div class="two-col">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Connect Live Google Sheet</h2>
+              <p class="card-sub">Pull synced GameChanger games directly from your Google Apps Script Web App.</p>
+            </div>
+          </div>
+          <div class="sync-form">
+            <label for="sync-url">Google Apps Script Web App URL</label>
+            <input id="sync-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+
+            <label for="sync-token">Shared Sync Token (optional)</label>
+            <input id="sync-token" type="password" placeholder="Leave blank if SYNC_TOKEN is not set" />
+
+            <div class="btn-row">
+              <button id="btn-connect-sheets" class="btn btn-primary">Connect &amp; Load Sheet</button>
+              <button id="btn-push-current-to-sheet" class="btn btn-outline">Push Active Games to Sheet</button>
+            </div>
+            <div id="sync-status-msg" class="status-banner hidden"></div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Paste Play-by-Play or Import JSON</h2>
+              <p class="card-sub">Paste text from GameChanger's Plays tab or drop an exported JSON file.</p>
+            </div>
+          </div>
+          <div class="sync-form">
+            <div class="inline-two">
+              <div>
+                <label for="imp-away">Away Team</label>
+                <input id="imp-away" type="text" placeholder="Oakridge Eagles" />
+              </div>
+              <div>
+                <label for="imp-home">Home Team</label>
+                <input id="imp-home" type="text" placeholder="Westside Wolves" />
+              </div>
+            </div>
+            <label for="imp-text">Play-by-Play Text</label>
+            <textarea id="imp-text" rows="5" placeholder="Top 1st&#10;Pitcher: Dylan Brooks&#10;Ball 1 Fastball 76 mph&#10;Strike 1 looking Fastball 77 mph&#10;Marcus Vance singles on a line drive to center field."></textarea>
+
+            <div class="btn-row">
+              <button id="btn-parse-import" class="btn btn-primary">Parse &amp; Add Game</button>
+              <label class="btn btn-outline file-label">
+                Import JSON
+                <input id="imp-file" type="file" accept=".json" hidden />
+              </label>
+              <button id="btn-export-pa-csv" class="btn btn-outline">Export PA CSV</button>
+            </div>
+            <div id="import-status-msg" class="status-banner hidden"></div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="../extension/src/parser.js"></script>
+  <script src="sample-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

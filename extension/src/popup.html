@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GameChanger Play &amp; Pitch Sync</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">&#9918;</div>
+      <div>
+        <h1>GC Pitch &amp; Play Sync</h1>
+        <p class="subtitle">Private OAuth (drive.file) &bull; Pitch Logs</p>
+      </div>
+    </div>
+    <button id="btn-open-dashboard" class="btn-dashboard" title="Open Interactive Analytics Dashboard">
+      Dashboard &nearr;
+    </button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="capture" role="tab" aria-selected="true">Capture</button>
+    <button class="tab" data-tab="games" role="tab" aria-selected="false">
+      Games <span id="games-count-badge" class="count-badge">0</span>
+    </button>
+    <button class="tab" data-tab="sheets" role="tab" aria-selected="false">Private Sync</button>
+  </nav>
+
+  <main class="content">
+    <!-- CAPTURE TAB -->
+    <section id="panel-capture" class="panel active">
+      <div id="firefox-perms-card" class="status-card hidden" style="border-color:var(--warning);background:#fdf7ec;">
+        <div class="status-row">
+          <span class="status-dot warn"></span>
+          <strong>Firefox Site Permission Needed</strong>
+        </div>
+        <p class="status-detail" style="margin-bottom:8px;">
+          Firefox MV3 requires a one-time click to grant access to <code>web.gc.com</code> and <code>sheets.googleapis.com</code>.
+        </p>
+        <button id="btn-grant-perms" class="btn btn-primary btn-sm" style="width:100%;">
+          Grant web.gc.com &amp; Google Sheets Access
+        </button>
+      </div>
+
+      <div id="tab-status-card" class="status-card">
+        <div class="status-row">
+          <span class="status-dot" id="status-dot"></span>
+          <strong id="status-title">Checking active tab...</strong>
+        </div>
+        <p id="status-detail" class="status-detail">
+          Navigate to a team's <strong>Schedule</strong> tab (batch) or a game's <strong>Plays</strong> tab on <code>web.gc.com</code>.
+        </p>
+      </div>
+
+      <!-- SCHEDULE BATCH CAPTURE CARD -->
+      <div id="schedule-batch-card" class="status-card hidden">
+        <div class="status-row" style="justify-content:space-between;">
+          <strong id="batch-card-title">Schedule Batch Capture</strong>
+          <span id="batch-found-badge" class="pill local">0 games</span>
+        </div>
+        <p id="batch-breakdown-text" class="status-detail" style="margin-bottom:8px;">
+          Captures only GameChanger games (excludes practices &amp; other events) and tags scrimmages separately.
+        </p>
+        <div class="form-group" style="margin-bottom:7px;">
+          <label for="select-game-type">Game Type Filter</label>
+          <select id="select-game-type" style="width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:7px;font-size:12px;background:#fff;color:var(--text);">
+            <option value="all">All Games (Real + Scrimmage)</option>
+            <option value="regular">Real Games Only (Exclude Scrimmages)</option>
+            <option value="scrimmage">Scrimmages Only</option>
+          </select>
+        </div>
+        <label class="checkbox-row" style="margin:4px 0;">
+          <input id="check-skip-captured" type="checkbox" checked />
+          <span>Skip games already captured</span>
+        </label>
+        <label class="checkbox-row" style="margin:4px 0 8px;">
+          <input id="check-completed-only" type="checkbox" />
+          <span>Completed games only</span>
+        </label>
+        <div class="action-row" style="margin-bottom:6px;">
+          <button id="btn-scan-schedule" class="btn btn-secondary btn-sm">Scan Full Schedule</button>
+          <button id="btn-start-batch" class="btn btn-primary btn-sm">Batch Capture</button>
+          <button id="btn-stop-batch" class="btn btn-ghost btn-sm hidden">Stop</button>
+        </div>
+        <div id="batch-progress-wrap" class="hidden" style="margin-top:9px;">
+          <div style="height:7px;background:var(--surface-alt);border-radius:999px;overflow:hidden;margin-bottom:5px;">
+            <div id="batch-progress-bar" style="height:100%;width:0%;background:var(--primary);transition:width 0.25s ease;"></div>
+          </div>
+          <p id="batch-progress-text" class="status-detail" style="font-variant-numeric:tabular-nums;"></p>
+        </div>
+      </div>
+
+      <div class="action-stack">
+        <button id="btn-capture-game" class="btn btn-primary">
+          Capture Current Game (Plays + Stats)
+        </button>
+        <div class="action-row">
+          <button id="btn-sync-all" class="btn btn-secondary">Sync All to Sheet</button>
+          <button id="btn-export-raw" class="btn btn-ghost" title="Download raw intercepted GC API JSON for inspection">Raw JSON</button>
+        </div>
+      </div>
+
+      <div id="capture-feedback" class="feedback hidden" role="status"></div>
+
+      <details class="paste-box">
+        <summary>Or paste Play-by-Play text manually</summary>
+        <div class="paste-form">
+          <div class="field-row">
+            <input id="paste-away" type="text" placeholder="Away Team" />
+            <input id="paste-home" type="text" placeholder="Home Team" />
+          </div>
+          <textarea id="paste-text" rows="5" placeholder="Top 1st&#10;Ball 1&#10;Strike 1 looking&#10;Marcus Vance singles on a line drive to center field..."></textarea>
+          <button id="btn-parse-paste" class="btn btn-secondary btn-sm">Parse &amp; Save Game</button>
+        </div>
+      </details>
+    </section>
+
+    <!-- GAMES TAB -->
+    <section id="panel-games" class="panel">
+      <div class="games-toolbar">
+        <span id="games-summary-text" class="muted">0 games captured</span>
+        <button id="btn-export-all-csv" class="btn btn-ghost btn-xs">Export All CSV</button>
+      </div>
+      <div id="games-list" class="games-list">
+        <div class="empty-state">
+          No games captured yet. Open any game on <strong>web.gc.com</strong> and click <strong>Capture Current Game</strong>.
+        </div>
+      </div>
+    </section>
+
+    <!-- PRIVATE OAUTH SHEETS SYNC TAB -->
+    <section id="panel-sheets" class="panel">
+      <div class="status-card">
+        <div class="status-row">
+          <span class="status-dot" id="oauth-dot"></span>
+          <strong id="oauth-status-title">Not signed in to Google</strong>
+        </div>
+        <p class="status-detail">
+          Uses least-privilege <code>drive.file</code> scope: zero public URLs, and access is strictly limited to the single sheet this extension creates.
+        </p>
+      </div>
+
+      <div class="form-group">
+        <label for="input-redirect-uri">Your Extension Redirect URI (paste into Google Cloud Console)</label>
+        <div class="action-row">
+          <input id="input-redirect-uri" type="text" readonly />
+          <button id="btn-copy-redirect" class="btn btn-ghost btn-xs" style="flex:0 0 auto;">Copy</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="input-client-id">Your Private Google OAuth Client ID</label>
+        <input id="input-client-id" type="text" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
+        <small class="hint">From your own GCP project (Web Application client, Testing mode with only your Gmail).</small>
+      </div>
+
+      <div class="action-row" style="margin-bottom:10px;">
+        <button id="btn-google-signin" class="btn btn-primary">Sign In with Google</button>
+        <button id="btn-google-signout" class="btn btn-ghost hidden">Sign Out &amp; Revoke</button>
+      </div>
+
+      <div class="status-card" id="linked-sheet-card">
+        <div class="status-row" style="justify-content:space-between;">
+          <strong id="linked-sheet-title">No dedicated sheet created yet</strong>
+          <a id="link-open-sheet" href="#" target="_blank" rel="noopener" class="hidden" style="color:var(--primary);font-weight:600;font-size:12px;">Open &nearr;</a>
+        </div>
+        <div class="action-row" style="margin-top:8px;">
+          <button id="btn-create-sheet" class="btn btn-secondary btn-sm">Create Dedicated Sheet</button>
+          <button id="btn-test-connection" class="btn btn-ghost btn-sm">Verify Access</button>
+        </div>
+      </div>
+
+      <label class="checkbox-row">
+        <input id="check-auto-sync" type="checkbox" checked />
+        <span>Auto-sync to my private sheet after capture</span>
+      </label>
+
+      <div id="settings-feedback" class="feedback hidden" role="status"></div>
+    </section>
+  </main>
+
+  <script src="parser.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
