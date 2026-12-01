@@ -117,46 +117,45 @@
     let isFoul = false;
     let isInPlay = false;
 
-    if (/\b(hit by pitch|hbp)\b/.test(combined)) {
+    if (/\b(hit by pitch|hit_by_pitch|hbp)\b/.test(combined)) {
       result = 'Hit By Pitch';
       isBall = true;
-    } else if (/\b(intentional ball|ibb)\b/.test(combined)) {
+    } else if (/\b(intentional ball|intentional_ball|ibb)\b/.test(combined)) {
       result = 'Intentional Ball';
       isBall = true;
-    } else if (/\b(in play|ball_in_play|ball in play|bip)\b/.test(combined)) {
+    } else if (/\b(in play|in_play|ball_in_play|ball in play|bip)\b/.test(combined) || s === 'ip' || t === 'ip') {
       result = 'In Play';
       isStrike = true;
       isSwing = true;
       isInPlay = true;
-    } else if (/\b(foul tip)\b/.test(combined)) {
+    } else if (/\b(foul tip|foul_tip)\b/.test(combined)) {
       result = 'Foul Tip';
       isStrike = true;
       isSwing = true;
       isFoul = true;
-    } else if (/\b(foul bunt)\b/.test(combined)) {
+    } else if (/\b(foul bunt|foul_bunt)\b/.test(combined)) {
       result = 'Foul Bunt';
       isStrike = true;
       isSwing = true;
       isFoul = true;
-    } else if (/\b(foul)\b/.test(combined)) {
+    } else if (/\b(foul|foul_ball)\b/.test(combined) || s === 'f' || t === 'f') {
       result = 'Foul';
       isStrike = true;
       isSwing = true;
       isFoul = true;
-    } else if (/\b(strike_swinging|swinging strike|strike\s*\d*\s*swinging|swings and misses|missed bunt|swinging)\b/.test(combined)) {
+    } else if (/\b(strike_swinging|swinging_strike|swing_and_miss|swinging strike|strike\s*\d*\s*swinging|swings and misses|missed bunt|swinging|whiff)\b/.test(combined) || s === 'ss' || t === 'ss') {
       result = 'Swinging Strike';
       isStrike = true;
       isSwing = true;
       isWhiff = true;
-    } else if (/\b(strike_looking|called strike|strike\s*\d*\s*looking|looking)\b/.test(combined)) {
+    } else if (/\b(strike_looking|called_strike|called strike|strike\s*\d*\s*looking|looking)\b/.test(combined) || s === 'cs' || t === 'cs') {
       result = 'Called Strike';
       isStrike = true;
-    } else if (/^strike(\s+\d+)?\b/.test(s) || t === 'strike') {
+    } else if (/^strike(\s+\d+)?\b/.test(s) || t === 'strike' || s === 's' || t === 's') {
       result = 'Called Strike';
       isStrike = true;
-    } else if (/^ball(\s+\d+)?\b/.test(s) || t === 'ball' || /\b(ball\s*[1-4]|wild pitch|passed ball)\b/.test(combined)) {
+    } else if (/^ball(\s+\d+)?\b/.test(s) || t === 'ball' || s === 'b' || t === 'b' || /\b(ball\s*[1-4]|wild pitch|passed ball)\b/.test(combined)) {
       if (/\b(wild pitch|passed ball)\b/.test(combined) && !/\bball\s*[1-4]\b/.test(combined)) {
-        // Runner advancement event, not necessarily a separate pitch unless marked as ball
         return null;
       }
       result = 'Ball';
@@ -378,19 +377,6 @@
       );
     });
 
-    if (playsPayload) {
-      const parsed = normalizePlaysJSON(playsPayload.data || playsPayload, playerMap, {
-        gameId,
-        gameDate,
-        awayTeam,
-        homeTeam,
-        sourceUrl
-      });
-      if (parsed.plateAppearances.length > 0 || parsed.pitches.length > 0) {
-        return parsed;
-      }
-    }
-
     // Strategy B: Raw "events" JSON stream (seen on api.team-manager.gc.com/.../events)
     const eventsPayload = (payloads || []).find((p) => {
       const u = String(p.url || '');
@@ -403,17 +389,32 @@
       );
     });
 
-    if (eventsPayload) {
-      const parsed = normalizeEventsJSON(eventsPayload.data || eventsPayload, playerMap, {
-        gameId,
-        gameDate,
-        awayTeam,
-        homeTeam,
-        sourceUrl
-      });
-      if (parsed.plateAppearances.length > 0 || parsed.pitches.length > 0) {
-        return parsed;
+    const baseMeta = { gameId, gameDate, awayTeam, homeTeam, sourceUrl };
+    const playsParsed = playsPayload
+      ? normalizePlaysJSON(playsPayload.data || playsPayload, playerMap, baseMeta)
+      : null;
+    const eventsParsed = eventsPayload
+      ? normalizeEventsJSON(eventsPayload.data || eventsPayload, playerMap, baseMeta)
+      : null;
+
+    // Prefer whichever source actually captured pitches (never drop /events pitches if /plays lacked them!)
+    if (playsParsed && playsParsed.pitches.length > 0) {
+      return playsParsed;
+    }
+    if (eventsParsed && eventsParsed.pitches.length > 0) {
+      // If playsParsed had richer PA descriptions but 0 pitches, attach eventsParsed pitches if PA counts align, otherwise return eventsParsed
+      if (playsParsed && playsParsed.plateAppearances.length > 0 && eventsParsed.plateAppearances.length === 0) {
+        playsParsed.pitches = eventsParsed.pitches;
+        playsParsed.game.total_pitches = eventsParsed.pitches.length;
+        return playsParsed;
       }
+      return eventsParsed;
+    }
+    if (playsParsed && playsParsed.plateAppearances.length > 0) {
+      return playsParsed;
+    }
+    if (eventsParsed && eventsParsed.plateAppearances.length > 0) {
+      return eventsParsed;
     }
 
     return {
@@ -423,6 +424,40 @@
       pitches: [],
       playerMap
     };
+  }
+
+  function extractPitchStepsFromPlay(play, playerMap) {
+    const candidates = [
+      play.pitches,
+      play.at_bat_details,
+      play.pitch_events,
+      play.pitch_sequence,
+      play.sequence,
+      play.details,
+      play.play_details,
+      play.messages,
+      play.events,
+      play.steps,
+      play.actions
+    ];
+
+    for (const c of candidates) {
+      if (Array.isArray(c) && c.length > 0) return c;
+      if (typeof c === 'string' && c.trim()) {
+        return c.split(/[,;|]+/).map((s) => s.trim()).filter(Boolean);
+      }
+    }
+
+    // Some GC plays include pitch strings inside final_details before the outcome sentence
+    if (Array.isArray(play.final_details) && play.final_details.length > 1) {
+      const pitchLike = play.final_details.filter((d) => {
+        const txt = resolveTemplate(typeof d === 'string' ? d : (d && (d.template || d.text || d.message) || ''), playerMap);
+        return Boolean(classifyPitch(txt));
+      });
+      if (pitchLike.length > 0) return pitchLike;
+    }
+
+    return [];
   }
 
   function normalizePlaysJSON(data, playerMap, meta) {
@@ -446,20 +481,21 @@
       const battingTeam = half === 'Top' ? meta.awayTeam : meta.homeTeam;
       const fieldingTeam = half === 'Top' ? meta.homeTeam : meta.awayTeam;
 
-      // Resolve narrative strings
       const header = resolveTemplate(
         play.name_template || play.header || play.batter_name || '',
         playerMap
       );
       const finalDetails = Array.isArray(play.final_details)
-        ? play.final_details.map((d) => resolveTemplate(typeof d === 'string' ? d : (d.template || d.text || ''), playerMap)).join(' ')
+        ? play.final_details.map((d) => resolveTemplate(typeof d === 'string' ? d : (d.template || d.text || d.message || ''), playerMap)).join(' ')
         : resolveTemplate(play.description || play.outcome_text || '', playerMap);
 
       const combinedDesc = cleanText(finalDetails || header);
       if (!combinedDesc) continue;
 
+      const rawSteps = extractPitchStepsFromPlay(play, playerMap);
+
       // Pitching change notice inside play stream
-      if (/pitching change|in at pitcher|relieves/i.test(combinedDesc) && !play.at_bat_details && !play.pitches) {
+      if (/pitching change|in at pitcher|relieves/i.test(combinedDesc) && rawSteps.length === 0) {
         const pm = combinedDesc.match(/(?:pitching change:\s*|relieves.*?:\s*)?([A-Z][a-zA-Z'.-]+(?:\s+[A-Z][a-zA-Z'.-]+)?)\s+(?:in at pitcher|now pitching|pitching)/i);
         if (pm) currentPitcherByHalf[half] = cleanText(pm[1]);
         continue;
@@ -491,24 +527,24 @@
       paIndex += 1;
       const paId = `${meta.gameId}-PA-${String(paIndex).padStart(3, '0')}`;
 
-      // Extract pitches from messages / at_bat_details / pitches array
-      const rawSteps =
-        play.pitches ||
-        play.at_bat_details ||
-        play.messages ||
-        play.events ||
-        [];
-
       let balls = 0;
       let strikes = 0;
       let pitchInPa = 0;
       let firstPitchResult = '';
 
       for (const step of rawSteps) {
+        const stepObj = typeof step === 'object' && step ? step : null;
         const stepText = typeof step === 'string'
           ? resolveTemplate(step, playerMap)
-          : resolveTemplate(step.template || step.text || step.description || step.result || step.code || '', playerMap);
-        const stepType = typeof step === 'object' && step ? (step.type || step.pitch_result || step.code || '') : '';
+          : resolveTemplate(
+              stepObj.template || stepObj.text || stepObj.message || stepObj.description ||
+              stepObj.detail || stepObj.label || stepObj.result || stepObj.call ||
+              stepObj.pitch_call || stepObj.pitch_outcome || stepObj.code || stepObj.value || '',
+              playerMap
+            );
+        const stepType = stepObj
+          ? (stepObj.type || stepObj.pitch_result || stepObj.result || stepObj.call || stepObj.pitch_call || stepObj.code || '')
+          : '';
         const classified = classifyPitch(stepText, stepType);
         if (!classified) continue;
 
@@ -516,8 +552,8 @@
         pitchInGame += 1;
         if (pitchInPa === 1) firstPitchResult = classified.pitch_result;
 
-        const pitchType = (step && step.pitch_type) || classified.pitch_type || '';
-        const velocity = (step && (step.velocity_mph || step.velocity)) || classified.velocity_mph || '';
+        const pitchType = (stepObj && (stepObj.pitch_type || stepObj.pitchType)) || classified.pitch_type || '';
+        const velocity = (stepObj && (stepObj.velocity_mph || stepObj.velocity || stepObj.speed)) || classified.velocity_mph || '';
 
         pitches.push({
           pitch_id: `${meta.gameId}-P-${String(pitchInGame).padStart(4, '0')}`,
@@ -610,6 +646,21 @@
     };
   }
 
+  function unwrapEventData(ev) {
+    let raw = ev && ev.event_data !== undefined ? ev.event_data : ev;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch (_) {
+        return { description: raw };
+      }
+    }
+    if (!raw || typeof raw !== 'object') return {};
+    const attrs = raw.attributes && typeof raw.attributes === 'object' ? raw.attributes : {};
+    const nested = raw.data && typeof raw.data === 'object' ? raw.data : {};
+    return { ...raw, ...nested, ...attrs };
+  }
+
   function normalizeEventsJSON(data, playerMap, meta) {
     const rawEvents = Array.isArray(data) ? data : (data.events || []);
     const plateAppearances = [];
@@ -684,10 +735,10 @@
 
     for (const ev of rawEvents) {
       if (!ev || typeof ev !== 'object') continue;
-      const ed = ev.event_data || ev.attributes || ev;
-      const code = String(ev.code || ed.code || ed.type || '').toLowerCase();
+      const ed = unwrapEventData(ev);
+      const code = String(ev.code || ed.code || ed.event_type || ed.type || '').toLowerCase();
 
-      if (code.includes('new_inning') || code.includes('half_inning')) {
+      if (code.includes('new_inning') || code.includes('half_inning') || code === 'end_half_inning') {
         if (ed.inning) inning = Number(ed.inning);
         if (ed.half) half = /bot/i.test(ed.half) ? 'Bottom' : 'Top';
         else if (code.includes('end_half')) {
@@ -705,15 +756,31 @@
       }
 
       if (ed.batter_id && playerMap[ed.batter_id]) currentBatter = playerMap[ed.batter_id];
+      else if (ed.batterId && playerMap[ed.batterId]) currentBatter = playerMap[ed.batterId];
       else if (ed.batter) currentBatter = ed.batter;
 
       if (ed.pitcher_id && playerMap[ed.pitcher_id]) currentPitcherByHalf[half] = playerMap[ed.pitcher_id];
+      else if (ed.pitcherId && playerMap[ed.pitcherId]) currentPitcherByHalf[half] = playerMap[ed.pitcherId];
       else if (ed.pitcher) currentPitcherByHalf[half] = ed.pitcher;
 
-      const text = resolveTemplate(ed.description || ed.text || ed.result || code, playerMap);
-      const pitchInfo = classifyPitch(text, ed.pitch_result || code);
+      const text = resolveTemplate(ed.description || ed.text || ed.message || ed.result || ed.pitch_result || ed.call || code, playerMap);
+      const explicitType = ed.pitch_result || ed.result || ed.call || ed.pitch_call || code;
+      const pitchInfo = classifyPitch(text, explicitType);
 
-      if (pitchInfo && (code.includes('pitch') || code.includes('ball') || code.includes('strike') || code.includes('foul') || code.includes('in_play'))) {
+      const isPitchEvent =
+        Boolean(pitchInfo) &&
+        (
+          code.includes('pitch') ||
+          code.includes('ball') ||
+          code.includes('strike') ||
+          code.includes('foul') ||
+          code.includes('swing') ||
+          code.includes('in_play') ||
+          code.includes('hbp') ||
+          Boolean(ed.pitch_result || ed.pitch_call || ed.pitch_type || ed.velocity_mph || ed.velocity)
+        );
+
+      if (isPitchEvent) {
         pitchInGame += 1;
         const pObj = {
           pitch_id: `${meta.gameId}-P-${String(pitchInGame).padStart(4, '0')}`,
@@ -737,8 +804,8 @@
           is_whiff: pitchInfo.is_whiff,
           is_foul: pitchInfo.is_foul,
           is_in_play: pitchInfo.is_in_play,
-          pitch_type: ed.pitch_type || pitchInfo.pitch_type || '',
-          velocity_mph: ed.velocity_mph || ed.velocity || pitchInfo.velocity_mph || '',
+          pitch_type: ed.pitch_type || ed.pitchType || pitchInfo.pitch_type || '',
+          velocity_mph: ed.velocity_mph || ed.velocity || ed.speed || pitchInfo.velocity_mph || '',
           description: cleanText(text)
         };
         currentPaPitches.push(pObj);
@@ -757,8 +824,8 @@
         } else if (strikes >= 3 && !pitchInfo.is_foul) {
           const how = pitchInfo.is_whiff ? 'swinging' : 'looking';
           flushPA(`${currentBatter} strikes out ${how}`);
-        } else if (pitchInfo.is_in_play && ed.outcome_text) {
-          flushPA(resolveTemplate(ed.outcome_text, playerMap));
+        } else if (pitchInfo.is_in_play && (ed.outcome_text || ed.outcome)) {
+          flushPA(resolveTemplate(ed.outcome_text || ed.outcome, playerMap));
         }
         continue;
       }
@@ -1436,6 +1503,30 @@
   }
 
   /**
+   * Parse GameChanger Box Score pitching footnote lines such as:
+   *   "Pitches-strikes: Mateo Alvarez 74-52, Cooper Hayes 28-19"
+   *   "P-S: J. Smith 65-41"
+   */
+  function parsePitchingFootnotes(pageText) {
+    const map = {};
+    const text = String(pageText || '');
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) {
+      const m = line.match(/\b(?:pitches[- ]?strikes|p[- ]?s)\s*:\s*(.+)$/i);
+      if (!m) continue;
+      const entries = m[1].split(/[,;]+/);
+      for (const entry of entries) {
+        const em = entry.trim().match(/^(.+?)\s+(\d{1,3})\s*[-/]\s*(\d{1,3})\b/);
+        if (em) {
+          const name = cleanText(em[1]).toLowerCase();
+          map[name] = { pitches: Number(em[2]), strikes: Number(em[3]) };
+        }
+      }
+    }
+    return map;
+  }
+
+  /**
    * Normalize raw box-score stat rows (from AG-Grid / HTML table DOM or GC JSON)
    * into a consistent schema for Google Sheets `Box_Score_Stats`.
    */
@@ -1444,20 +1535,43 @@
     const out = [];
     for (const r of rawRows || []) {
       if (!r || typeof r !== 'object') continue;
-      const player = cleanText(r.player || r.name || r.PLAYER || r.LINEUP || r.PITCHING || '');
-      if (!player || /^(total|totals|team|lineup|pitching|batting|player)$/i.test(player)) continue;
+
+      // Case-insensitive & whitespace-normalized key map
+      const lowerMap = {};
+      for (const [k, v] of Object.entries(r)) {
+        if (v === undefined || v === null || v === '') continue;
+        const norm = String(k).trim().toLowerCase().replace(/[\s_-]+/g, '');
+        if (!(norm in lowerMap)) lowerMap[norm] = v;
+      }
 
       const pick = (...keys) => {
         for (const k of keys) {
-          if (r[k] !== undefined && r[k] !== null && r[k] !== '') return r[k];
-          const upper = k.toUpperCase();
-          if (r[upper] !== undefined && r[upper] !== null && r[upper] !== '') return r[upper];
+          const norm = String(k).trim().toLowerCase().replace(/[\s_-]+/g, '');
+          if (lowerMap[norm] !== undefined && lowerMap[norm] !== '') return lowerMap[norm];
         }
         return '';
       };
 
-      const ip = pick('ip', 'IP', 'innings_pitched');
-      const inferredGroup = r.stat_group || (ip !== '' || pick('er', 'ER', 'era', 'ERA', 'np', '#p', 'pitches') !== '' ? 'pitching' : 'batting');
+      const player = cleanText(pick('player', 'name', 'playername', 'lineup', 'pitching', 'batter', 'pitcher'));
+      if (!player || /^(total|totals|team|lineup|pitching|batting|player)$/i.test(player)) continue;
+
+      const ip = pick('ip', 'inningspitched', 'inn');
+      let pitches = pick('pitches', '#p', 'pc', 'pit', 'np', 'tp', 'p', 'pitchesthrown', 'totalpitches', 'pitchcount', 'pitchesseen', 'ps', 'numberofpitches');
+      let strikes = pick('strikes', '#s', 'ts', 'str', 's', 'strikesthrown', 'totalstrikes', 'strikecount');
+
+      // Handle combined "P-S" / "Pitches-Strikes" strings like "74-52"
+      const psCombined = pick('ps', 'pitchesstrikes', 'pitchstrikes');
+      if (typeof psCombined === 'string' && /^\d+\s*[-/]\s*\d+$/.test(psCombined.trim())) {
+        const parts = psCombined.trim().split(/[-/]/);
+        if (pitches === '' || pitches === psCombined) pitches = Number(parts[0].trim());
+        if (strikes === '') strikes = Number(parts[1].trim());
+      } else if (typeof pitches === 'string' && /^\d+\s*[-/]\s*\d+$/.test(pitches.trim())) {
+        const parts = pitches.trim().split(/[-/]/);
+        pitches = Number(parts[0].trim());
+        if (strikes === '') strikes = Number(parts[1].trim());
+      }
+
+      const inferredGroup = r.stat_group || (ip !== '' || pick('er', 'era', 'np', '#p', 'bf') !== '' ? 'pitching' : 'batting');
 
       out.push({
         game_id: m.game_id || '',
@@ -1466,21 +1580,88 @@
         team: r.team || m.team || '',
         stat_group: inferredGroup,
         player,
-        pa: pick('pa', 'PA'),
-        ab: pick('ab', 'AB'),
-        r: pick('r', 'R', 'runs'),
-        h: pick('h', 'H', 'hits'),
-        rbi: pick('rbi', 'RBI'),
-        bb: pick('bb', 'BB', 'walks'),
-        so: pick('so', 'SO', 'k', 'K', 'strikeouts'),
+        pa: pick('pa', 'plateappearances'),
+        ab: pick('ab', 'atbats'),
+        r: pick('r', 'runs'),
+        h: pick('h', 'hits'),
+        rbi: pick('rbi'),
+        bb: pick('bb', 'walks'),
+        so: pick('so', 'k', 'strikeouts'),
         ip,
-        er: pick('er', 'ER'),
-        pitches: pick('pitches', '#p', '#P', 'np', 'NP', 'p'),
-        strikes: pick('strikes', 's', 'S', 'str'),
+        er: pick('er', 'earnedruns'),
+        pitches,
+        strikes,
         extra_json: JSON.stringify(r)
       });
     }
     return out;
+  }
+
+  /**
+   * Backfill any blank `pitches` / `strikes` fields in Box_Score_Stats using:
+   *  1. Box Score footnote ("Pitches-strikes: Name 74-52") if available
+   *  2. Aggregated pitch-by-pitch rows from the same game (matching pitcher or batter name)
+   */
+  function enrichBoxScoreWithPitches(boxRows, pitches, footnoteMap) {
+    const fnMap = footnoteMap || {};
+    const byPitcher = {};
+    const byBatter = {};
+
+    for (const p of pitches || []) {
+      const pKey = cleanText(p.pitcher).toLowerCase();
+      if (pKey) {
+        if (!byPitcher[pKey]) byPitcher[pKey] = { pitches: 0, strikes: 0 };
+        byPitcher[pKey].pitches += 1;
+        if (p.is_strike) byPitcher[pKey].strikes += 1;
+      }
+      const bKey = cleanText(p.batter).toLowerCase();
+      if (bKey) {
+        if (!byBatter[bKey]) byBatter[bKey] = { pitches: 0, strikes: 0 };
+        byBatter[bKey].pitches += 1;
+        if (p.is_strike) byBatter[bKey].strikes += 1;
+      }
+    }
+
+    const matchByName = (dict, playerName) => {
+      const norm = cleanText(playerName).replace(/^#\d+\s*/, '').toLowerCase();
+      if (!norm) return null;
+      if (dict[norm]) return dict[norm];
+      // Match abbreviated last-name forms like "M. Alvarez" vs "Mateo Alvarez"
+      const parts = norm.split(/\s+/);
+      const last = parts[parts.length - 1];
+      const firstInit = parts[0] ? parts[0][0] : '';
+      for (const [k, v] of Object.entries(dict)) {
+        const kp = k.split(/\s+/);
+        if (kp[kp.length - 1] === last && (!firstInit || !kp[0] || kp[0][0] === firstInit)) {
+          return v;
+        }
+      }
+      return null;
+    };
+
+    return (boxRows || []).map((row) => {
+      const copy = { ...row };
+      const hasP = copy.pitches !== '' && copy.pitches !== null && copy.pitches !== undefined;
+      const hasS = copy.strikes !== '' && copy.strikes !== null && copy.strikes !== undefined;
+      if (hasP && hasS) return copy;
+
+      if (copy.stat_group === 'pitching') {
+        const fromFn = matchByName(fnMap, copy.player);
+        const fromLog = matchByName(byPitcher, copy.player);
+        const src = fromFn || fromLog;
+        if (src) {
+          if (!hasP) copy.pitches = src.pitches;
+          if (!hasS) copy.strikes = src.strikes;
+        }
+      } else {
+        const fromLog = matchByName(byBatter, copy.player);
+        if (fromLog) {
+          if (!hasP) copy.pitches = fromLog.pitches;
+          if (!hasS) copy.strikes = fromLog.strikes;
+        }
+      }
+      return copy;
+    });
   }
 
   /**
@@ -1735,7 +1916,9 @@
     buildPlayerMap,
     parseGameChangerPayloads,
     parsePlayByPlayText,
+    parsePitchingFootnotes,
     normalizeBoxScoreRows,
+    enrichBoxScoreWithPitches,
     parseBoxScorePayloads,
     detectScrimmage,
     extractScheduleFromPayloads,

@@ -467,8 +467,10 @@
   /**
    * Compute Pitcher_Summary and Batter_Summary 2D tables from all PA + Pitch objects.
    */
-  function computeSummaryTables(pas, pitches) {
+  function computeSummaryTables(pas, pitches, boxScoreStats) {
     const pMap = {};
+    const gamesCoveredByPitches = new Set();
+
     for (const p of pitches || []) {
       const name = p.pitcher || 'Unknown Pitcher';
       const m = pMap[name] || (pMap[name] = {
@@ -476,6 +478,7 @@
         swings: 0, whiffs: 0, fpTotal: 0, fpStrikes: 0, k: 0, bb: 0, h: 0, hr: 0, velos: []
       });
       m.games.add(p.game_id);
+      gamesCoveredByPitches.add(`${p.game_id}|${name.toLowerCase()}`);
       m.pitches += 1;
       if (toBool(p.is_strike)) m.strikes += 1;
       if (toBool(p.is_ball)) m.balls += 1;
@@ -502,6 +505,28 @@
       if (pa.outcome_category === 'BB') m.bb += 1;
       if (['1B', '2B', '3B', 'HR'].includes(pa.outcome_category)) m.h += 1;
       if (pa.outcome_category === 'HR') m.hr += 1;
+    }
+
+    // Supplement Pitcher_Summary from Box_Score_Stats for any (game, pitcher) lacking pitch-by-pitch rows
+    for (const row of boxScoreStats || []) {
+      if (String(row.stat_group || '').toLowerCase() !== 'pitching') continue;
+      const name = row.player || 'Unknown Pitcher';
+      const key = `${row.game_id}|${name.toLowerCase()}`;
+      if (gamesCoveredByPitches.has(key)) continue;
+      const pCount = Number(row.pitches || 0);
+      const sCount = Number(row.strikes || 0);
+      if (!pCount && !Number(row.so || 0) && !Number(row.bb || 0)) continue;
+      const m = pMap[name] || (pMap[name] = {
+        games: new Set(), bf: 0, pitches: 0, strikes: 0, balls: 0, called: 0,
+        swings: 0, whiffs: 0, fpTotal: 0, fpStrikes: 0, k: 0, bb: 0, h: 0, hr: 0, velos: []
+      });
+      m.games.add(row.game_id);
+      m.pitches += pCount;
+      m.strikes += sCount;
+      m.balls += Math.max(0, pCount - sCount);
+      m.k += Number(row.so || 0);
+      m.bb += Number(row.bb || 0);
+      m.h += Number(row.h || 0);
     }
 
     const pitcherRows = Object.entries(pMap)
@@ -636,7 +661,11 @@
     const nextPitches = mergeRowsByGameId(vr[2] && vr[2].values, HEADERS[TABS.PITCHES], gameId, bundle.pitches);
     const nextBox = mergeRowsByGameId(vr[3] && vr[3].values, HEADERS[TABS.BOX_SCORE], gameId, bundle.boxScoreStats || []);
 
-    const summaries = computeSummaryTables(rowsToObjects(nextPAs), rowsToObjects(nextPitches));
+    const summaries = computeSummaryTables(
+      rowsToObjects(nextPAs),
+      rowsToObjects(nextPitches),
+      rowsToObjects(nextBox)
+    );
 
     await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}/values:batchClear`, {
       method: 'POST',
