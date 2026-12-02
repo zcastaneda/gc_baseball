@@ -576,7 +576,8 @@
     btn.textContent = 'Create Dedicated Sheet';
     await refreshState();
     if (res.ok) {
-      showFeedback('settings-feedback', 'Created your private Google Sheet with all 6 tabs, formulas, and charts!', true);
+      const sheetName = (res.created && res.created.title) || 'your private Google Sheet';
+      showFeedback('settings-feedback', `Created "${sheetName}" with all 7 tabs, formulas, and charts!`, true);
     } else {
       showFeedback('settings-feedback', res.error || 'Failed to create sheet.', false);
     }
