@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GameChanger Play-by-Play & Pitch Sync",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Capture baseball play-by-play and pitch-by-pitch logs from your logged-in GameChanger web session, sync privately to your own Google Sheet via OAuth (drive.file), and explore an interactive analytics dashboard.",
   "browser_specific_settings": {
     "gecko": {

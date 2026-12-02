@@ -420,16 +420,37 @@
     return rows;
   }
 
+  function hasIncompletePitches(data) {
+    if (!data) return true;
+    const paN = (data.plateAppearances || []).length;
+    const pitchN = (data.pitches || []).length;
+    if (pitchN === 0) return true;
+    // Every plate appearance has at least 1 pitch; fewer pitches than PAs means pitch data is incomplete
+    if (paN > 0 && pitchN < paN) return true;
+    return false;
+  }
+
   /**
    * Expand collapsed pitch-by-pitch drawers on the Plays tab (if any) so DOM fallback sees every pitch.
    */
   async function expandCollapsedPitchRows() {
-    const expanders = Array.from(document.querySelectorAll('button[aria-expanded="false"], [role="button"][aria-expanded="false"]'));
+    const skipLabel = /\b(video|clip|highlight|share|edit|delete|close|back|box\s*score|stats|lineup|roster|schedule|settings|sign out)\b/i;
+    const candidates = Array.from(
+      document.querySelectorAll(
+        'button[aria-expanded="false"], [role="button"][aria-expanded="false"], details:not([open]) > summary, [data-testid*="play"] button, [class*="PlayCard"] button, [class*="Accordion"] button'
+      )
+    );
+    const seen = new Set();
     let clicked = 0;
-    for (const btn of expanders) {
-      if (clicked >= 60) break;
-      const txt = (btn.textContent || '').trim();
-      if (/pitch|play|detail|inning|view|show/i.test(txt) || txt === '') {
+    for (const btn of candidates) {
+      if (clicked >= 200) break;
+      if (seen.has(btn)) continue;
+      seen.add(btn);
+      if (btn.disabled || btn.getAttribute('aria-expanded') === 'true') continue;
+      const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+      if (skipLabel.test(txt)) continue;
+      const isExplicitExpander = btn.getAttribute('aria-expanded') === 'false' || btn.tagName === 'SUMMARY';
+      if (isExplicitExpander || /pitch|play|detail|inning|view|show|expand|sequence/i.test(txt) || txt === '') {
         try {
           btn.click();
           clicked += 1;
@@ -437,7 +458,7 @@
       }
     }
     if (clicked > 0) {
-      await sleep(500);
+      await sleep(650);
     }
   }
 
@@ -463,8 +484,8 @@
       }
     }
 
-    // Fallback or pitch supplement from rendered Plays DOM when API returned 0 pitches
-    if (window.GCParser && (!result || result.pitches.length === 0)) {
+    // Fallback or pitch supplement from rendered Plays DOM when API returned 0 or incomplete pitches
+    if (window.GCParser && hasIncompletePitches(result)) {
       const domText = extractPlaysTextFromDOM();
       const domParsed = window.GCParser.parsePlayByPlayText(domText, {
         ...meta,
@@ -472,13 +493,21 @@
       });
       if (!result && domParsed && (domParsed.plateAppearances.length > 0 || domParsed.pitches.length > 0)) {
         result = domParsed;
-      } else if (result && result.pitches.length === 0 && domParsed && domParsed.pitches.length > 0) {
-        // API gave PAs without pitches, while DOM had the full pitch-by-pitch sequence
-        result.pitches = domParsed.pitches;
-        if (result.plateAppearances.length === 0) {
+      } else if (result && domParsed && domParsed.pitches.length > result.pitches.length) {
+        if (domParsed.plateAppearances.length >= Math.floor(result.plateAppearances.length * 0.7)) {
+          // Adopt linked DOM PAs + pitches while keeping authoritative API game metadata
           result.plateAppearances = domParsed.plateAppearances;
+          result.pitches = domParsed.pitches;
+          result.game.total_pa = domParsed.plateAppearances.length;
+          result.game.total_pitches = domParsed.pitches.length;
+          result.game.source = 'gc-dom-plays';
+        } else {
+          result.pitches = domParsed.pitches;
+          if (result.plateAppearances.length === 0) {
+            result.plateAppearances = domParsed.plateAppearances;
+          }
+          result.game.total_pitches = domParsed.pitches.length;
         }
-        result.game.total_pitches = domParsed.pitches.length;
       }
     }
 
@@ -532,8 +561,8 @@
     await clickGameSubTab('plays');
     let playsResult = captureCurrentGame();
 
-    // If Plays tab had 0 pitches (e.g. collapsed pitch cards), expand them and re-capture
-    if (!playsResult.ok || !playsResult.data || (playsResult.data.pitches || []).length === 0) {
+    // If Plays tab had 0 or incomplete pitches (e.g. collapsed pitch cards), expand them and re-capture
+    if (!playsResult.ok || !playsResult.data || hasIncompletePitches(playsResult.data)) {
       await expandCollapsedPitchRows();
       const expandedResult = captureCurrentGame();
       if (expandedResult.ok && expandedResult.data &&
