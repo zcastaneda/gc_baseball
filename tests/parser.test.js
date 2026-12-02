@@ -183,6 +183,10 @@ test('sheets-oauth uses strictly drive.file scope and merges games idempotently'
   const SheetsOAuth = require('../extension/src/sheets-oauth.js');
   assert.equal(SheetsOAuth.SCOPE, 'https://www.googleapis.com/auth/drive.file');
 
+  const stamped = SheetsOAuth.formatTimestampedSheetTitle('GameChanger Pitch & Play Log', new Date(2026, 11, 1, 17, 9, 5));
+  assert.equal(stamped, 'GameChanger Pitch & Play Log (2026-12-01 17:09:05)');
+  assert.equal(SheetsOAuth.formatTimestampedSheetTitle(stamped, new Date(2026, 11, 1, 18, 0, 0)), stamped);
+
   const createBody = SheetsOAuth.buildSpreadsheetCreateBody('My 2026 Baseball Log');
   assert.equal(createBody.properties.title, 'My 2026 Baseball Log');
   assert.deepEqual(
