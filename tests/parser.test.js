@@ -516,3 +516,50 @@ Colin Estes singles on a ground ball to shortstop, Robb Talbott pitching
   assert.equal(collapsedParsed.pitches.length, 0);
 });
 
+test('generates timestamped per-run .log files with sanitized endpoints and pitch diagnostics', () => {
+  const RunLogger = require('../extension/src/run-logger.js');
+
+  const filename = RunLogger.buildLogFilename('batch-schedule', new Date(2026, 11, 1, 17, 15, 30));
+  assert.equal(filename, 'gc-pitch-sync-logs/gc-sync-batch-schedule-2026-12-01_17-15-30.log');
+
+  // Query parameters (e.g. signed tokens) must be stripped from logged URLs
+  assert.equal(
+    RunLogger.sanitizeUrlForLog('https://api.team-manager.gc.com/game-streams/abc123/events?token=secret123&sig=xyz'),
+    'https://api.team-manager.gc.com/game-streams/abc123/events'
+  );
+
+  const run = RunLogger.createRunLog('single-game', {
+    version: '1.4.5',
+    spreadsheetId: 'sheet-123',
+    spreadsheetTitle: 'GameChanger Pitch & Play Log (2026-12-01 17:09:05)'
+  });
+  run.logGameResult({
+    game: {
+      game_id: 'game-1',
+      away_team: 'Eagles',
+      home_team: 'Wolves',
+      game_date: '2026-09-14',
+      game_type: 'regular',
+      source: 'gc-api-plays'
+    },
+    paCount: 12,
+    pitchCount: 4,
+    boxCount: 18,
+    endpoints: ['https://api.team-manager.gc.com/game-stream-processing/game-1/plays?auth=SECRET'],
+    samplePitches: [
+      { pitch_in_game: 1, pitch_in_pa: 1, count_before: '0-0', pitch_result: 'Ball', batter: 'Zack Castaneda', pitcher: 'Robb Talbott', description: 'Ball 1' }
+    ],
+    syncStatus: 'Synced to Google Sheets'
+  });
+
+  const record = run.finalize({ Status: 'Captured & Synced', Pitches: 4 });
+  assert.ok(record.filename.startsWith('gc-pitch-sync-logs/gc-sync-single-game-'));
+  assert.ok(record.filename.endsWith('.log'));
+  assert.ok(record.content.includes('Version     : v1.4.5'));
+  assert.ok(record.content.includes('Incomplete pitches: 4 pitches for 12 plate appearances'));
+  assert.ok(record.content.includes('https://api.team-manager.gc.com/game-stream-processing/game-1/plays'));
+  assert.ok(!record.content.includes('SECRET'));
+  assert.ok(record.content.includes('Robb Talbott'));
+});
+
+
