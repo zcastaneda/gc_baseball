@@ -218,7 +218,8 @@
       batchCard.classList.remove('hidden');
       updateScheduleSummary(resp.scheduleGames || []);
       dot.className = state.scheduleGames.length ? 'status-dot ready' : 'status-dot warn';
-      title.textContent = 'Team Schedule Detected';
+      const teamLabel = [resp.meta && resp.meta.team_name, resp.meta && resp.meta.season_year].filter(Boolean).join(' • ');
+      title.textContent = teamLabel ? `Schedule: ${teamLabel}` : 'Team Schedule Detected';
       detail.textContent = state.scheduleGames.length
         ? `Currently seeing ${state.scheduleGames.length} game(s) — click "Scan Full Schedule" or "Batch Capture" to auto-scroll and capture all games.`
         : 'Click "Scan Full Schedule" below to scroll and detect all games on this schedule.';
@@ -230,7 +231,8 @@
     if (resp.payloadCount > 0 || resp.hasDomPlays) {
       dot.className = 'status-dot ready';
       title.textContent = `${resp.meta.away_team} vs ${resp.meta.home_team}`;
-      detail.textContent = `Ready — ${resp.payloadCount} API response(s) captured${resp.hasDomPlays ? ' + Plays tab detected' : ''}.`;
+      const teamTag = [resp.meta && resp.meta.team_name, resp.meta && resp.meta.season_year].filter(Boolean).join(' • ');
+      detail.textContent = `${teamTag ? `${teamTag} — ` : ''}Ready (${resp.payloadCount} API response(s)${resp.hasDomPlays ? ' + Plays tab' : ''}).`;
     } else {
       dot.className = 'status-dot warn';
       title.textContent = 'Connected to web.gc.com';
@@ -297,6 +299,7 @@
       card.className = 'game-item';
       const synced = bundle.syncStatus === 'synced';
       const isScrim = Boolean(g.is_scrimmage || g.game_type === 'scrimmage');
+      const teamSeasonTag = [g.team_name, g.season_year].filter(Boolean).join(' • ');
       card.innerHTML = `
         <div class="game-top">
           <div class="game-title">${escapeHtml(g.away_team)} ${g.away_score} – ${g.home_score} ${escapeHtml(g.home_team)}</div>
@@ -306,7 +309,7 @@
           </div>
         </div>
         <div class="game-meta">
-          ${escapeHtml(g.game_date)} &bull; ${isScrim ? 'Scrimmage' : 'Real Game'} &bull; ${bundle.plateAppearances.length} PA &bull; ${bundle.pitches.length} pitches
+          ${teamSeasonTag ? `<strong>${escapeHtml(teamSeasonTag)}</strong> &bull; ` : ''}${escapeHtml(g.game_date)} &bull; ${isScrim ? 'Scrimmage' : 'Real Game'} &bull; ${bundle.plateAppearances.length} PA &bull; ${bundle.pitches.length} pitches
         </div>
         <div class="game-actions">
           <button class="btn btn-secondary btn-xs" data-act="sync">Sync Sheet</button>
@@ -522,6 +525,8 @@
       return;
     }
     const parsed = window.GCParser.parsePlayByPlayText(text, {
+      team_name: ($('paste-team') && $('paste-team').value.trim()) || '',
+      season_year: ($('paste-season') && $('paste-season').value.trim()) || '',
       away_team: $('paste-away').value.trim() || 'Away Team',
       home_team: $('paste-home').value.trim() || 'Home Team',
       source: 'gc-manual-paste'

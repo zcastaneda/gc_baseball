@@ -307,11 +307,29 @@ async function runScheduleBatch(queue, batchMeta) {
         }
         const isScrim = Boolean(item.isScrimmage || captured.data.game.is_scrimmage);
         const gameType = isScrim ? 'scrimmage' : (item.gameType || captured.data.game.game_type || 'regular');
+        const teamName = (captured.data.game.team_name && !/^(home|away)(?:\s+team)?$/i.test(captured.data.game.team_name))
+          ? captured.data.game.team_name
+          : (item.teamName || captured.data.game.team_name || '');
+        const seasonYear = captured.data.game.season_year || item.seasonYear || (captured.data.game.game_date ? String(captured.data.game.game_date).slice(0, 4) : '');
+
         captured.data.game.is_scrimmage = isScrim;
         captured.data.game.game_type = gameType;
+        captured.data.game.team_name = teamName;
+        captured.data.game.season_year = seasonYear;
+
+        for (const pa of captured.data.plateAppearances || []) {
+          pa.team_name = pa.team_name || teamName;
+          pa.season_year = pa.season_year || seasonYear;
+        }
+        for (const p of captured.data.pitches || []) {
+          p.team_name = p.team_name || teamName;
+          p.season_year = p.season_year || seasonYear;
+        }
         if (Array.isArray(captured.data.boxScoreStats)) {
           for (const row of captured.data.boxScoreStats) {
             row.game_type = gameType;
+            row.team_name = row.team_name || teamName;
+            row.season_year = row.season_year || seasonYear;
           }
         }
 

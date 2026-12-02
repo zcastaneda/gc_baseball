@@ -424,6 +424,8 @@ Caleb Ortiz pops out to shortstop.
     for (const item of SAMPLE_GAMES_TEXT) {
       const parsed = p.parsePlayByPlayText(item.text, {
         game_id: item.game_id,
+        team_name: item.team_name || 'Oakridge Eagles',
+        season_year: item.season_year || 'Spring 2026',
         game_date: item.game_date,
         away_team: item.away_team,
         home_team: item.home_team,

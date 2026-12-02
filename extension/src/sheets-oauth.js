@@ -35,12 +35,12 @@
 
   const HEADERS = {
     [TABS.GAMES]: [
-      'game_id', 'game_date', 'game_type', 'is_scrimmage', 'away_team', 'home_team',
-      'away_score', 'home_score', 'innings', 'total_pa', 'total_pitches',
-      'source', 'synced_at', 'source_url'
+      'game_id', 'team_name', 'season_year', 'game_date', 'game_type', 'is_scrimmage',
+      'away_team', 'home_team', 'away_score', 'home_score', 'innings',
+      'total_pa', 'total_pitches', 'source', 'synced_at', 'source_url'
     ],
     [TABS.PA]: [
-      'pa_id', 'game_id', 'game_date', 'inning', 'half', 'pa_index',
+      'pa_id', 'game_id', 'team_name', 'season_year', 'game_date', 'inning', 'half', 'pa_index',
       'batting_team', 'fielding_team', 'batter', 'pitcher',
       'outs_before', 'outs_after', 'runners_before', 'score_away', 'score_home',
       'pitches_in_pa', 'balls', 'strikes', 'first_pitch_result',
@@ -48,24 +48,24 @@
       'batted_ball_type', 'hit_location', 'description'
     ],
     [TABS.PITCHES]: [
-      'pitch_id', 'pa_id', 'game_id', 'game_date', 'inning', 'half',
+      'pitch_id', 'pa_id', 'game_id', 'team_name', 'season_year', 'game_date', 'inning', 'half',
       'pitch_in_game', 'pitch_in_pa', 'batter', 'pitcher',
       'balls_before', 'strikes_before', 'count_before', 'outs_before',
       'pitch_result', 'is_strike', 'is_ball', 'is_swing', 'is_whiff',
       'is_foul', 'is_in_play', 'pitch_type', 'velocity_mph', 'description'
     ],
     [TABS.BOX_SCORE]: [
-      'game_id', 'game_date', 'game_type', 'team', 'stat_group', 'player',
+      'game_id', 'team_name', 'season_year', 'game_date', 'game_type', 'team', 'stat_group', 'player',
       'pa', 'ab', 'r', 'h', 'rbi', 'bb', 'so', 'ip', 'er',
       'pitches', 'strikes', 'extra_json'
     ],
     [TABS.PITCHERS]: [
-      'Pitcher', 'Games', 'BF', 'Pitches', 'Strikes', 'Balls', 'Strike %',
+      'Team', 'Season-Year', 'Pitcher', 'Games', 'BF', 'Pitches', 'Strikes', 'Balls', 'Strike %',
       '1st-Pitch Strike %', 'Whiff %', 'CSW %', 'K', 'BB', 'H', 'HR',
       'Pitches/PA', 'Avg Velo (mph)', 'Max Velo (mph)'
     ],
     [TABS.BATTERS]: [
-      'Batter', 'Team', 'Games', 'PA', 'AB', 'H', '1B', '2B', '3B', 'HR',
+      'Team', 'Season-Year', 'Batter', 'Batting Team', 'Games', 'PA', 'AB', 'H', '1B', '2B', '3B', 'HR',
       'BB', 'HBP', 'K', 'RBI', 'AVG', 'OBP', 'SLG', 'OPS', 'Pitches/PA', 'QAB %'
     ]
   };
@@ -307,17 +307,17 @@
         '=MAX(0, COUNTA(Games!A2:A))',
         '=MAX(0, COUNTA(Plate_Appearances!A2:A))',
         '=MAX(0, COUNTA(Pitches!A2:A))',
-        '=IFERROR(COUNTIF(Pitches!P2:P, TRUE) / COUNTA(Pitches!A2:A), 0)',
-        '=IFERROR(COUNTIF(Pitches!S2:S, TRUE) / COUNTIF(Pitches!R2:R, TRUE), 0)',
+        '=IFERROR(COUNTIF(Pitches!R2:R, TRUE) / COUNTA(Pitches!A2:A), 0)',
+        '=IFERROR(COUNTIF(Pitches!U2:U, TRUE) / COUNTIF(Pitches!T2:T, TRUE), 0)',
         '=IFERROR(COUNTA(Pitches!A2:A) / COUNTA(Plate_Appearances!A2:A), 0)'
       ],
       [''],
       ['Pitch Result', 'Count'],
-      ['Called Strike', '=COUNTIF(Pitches!O2:O, "Called Strike")'],
-      ['Swinging Strike', '=COUNTIF(Pitches!O2:O, "Swinging Strike")'],
-      ['Foul', '=COUNTIF(Pitches!O2:O, "Foul*")'],
-      ['In Play', '=COUNTIF(Pitches!O2:O, "In Play")'],
-      ['Ball', '=COUNTIF(Pitches!O2:O, "Ball") + COUNTIF(Pitches!O2:O, "Hit By Pitch")']
+      ['Called Strike', '=COUNTIF(Pitches!Q2:Q, "Called Strike")'],
+      ['Swinging Strike', '=COUNTIF(Pitches!Q2:Q, "Swinging Strike")'],
+      ['Foul', '=COUNTIF(Pitches!Q2:Q, "Foul*")'],
+      ['In Play', '=COUNTIF(Pitches!Q2:Q, "In Play")'],
+      ['Ball', '=COUNTIF(Pitches!Q2:Q, "Ball") + COUNTIF(Pitches!Q2:Q, "Hit By Pitch")']
     ];
 
     await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}/values:batchUpdate`, {
@@ -481,18 +481,27 @@
   }
 
   /**
-   * Compute Pitcher_Summary and Batter_Summary 2D tables from all PA + Pitch objects.
+   * Compute Pitcher_Summary and Batter_Summary 2D tables from all PA + Pitch objects,
+   * separated by (team_name, season_year) so multi-team / multi-season pulls never collide.
    */
   function computeSummaryTables(pas, pitches, boxScoreStats) {
     const pMap = {};
     const gamesCoveredByPitches = new Set();
 
-    for (const p of pitches || []) {
-      const name = p.pitcher || 'Unknown Pitcher';
-      const m = pMap[name] || (pMap[name] = {
+    const getPitcherBucket = (teamName, seasonYear, name) => {
+      const t = String(teamName || '').trim();
+      const s = String(seasonYear || '').trim();
+      const key = `${t}|${s}|${name}`;
+      return pMap[key] || (pMap[key] = {
+        team_name: t, season_year: s, pitcher: name,
         games: new Set(), bf: 0, pitches: 0, strikes: 0, balls: 0, called: 0,
         swings: 0, whiffs: 0, fpTotal: 0, fpStrikes: 0, k: 0, bb: 0, h: 0, hr: 0, velos: []
       });
+    };
+
+    for (const p of pitches || []) {
+      const name = p.pitcher || 'Unknown Pitcher';
+      const m = getPitcherBucket(p.team_name, p.season_year, name);
       m.games.add(p.game_id);
       gamesCoveredByPitches.add(`${p.game_id}|${name.toLowerCase()}`);
       m.pitches += 1;
@@ -511,10 +520,7 @@
 
     for (const pa of pas || []) {
       const name = pa.pitcher || 'Unknown Pitcher';
-      const m = pMap[name] || (pMap[name] = {
-        games: new Set(), bf: 0, pitches: 0, strikes: 0, balls: 0, called: 0,
-        swings: 0, whiffs: 0, fpTotal: 0, fpStrikes: 0, k: 0, bb: 0, h: 0, hr: 0, velos: []
-      });
+      const m = getPitcherBucket(pa.team_name, pa.season_year, name);
       m.games.add(pa.game_id);
       m.bf += 1;
       if (pa.outcome_category === 'K') m.k += 1;
@@ -532,10 +538,7 @@
       const pCount = Number(row.pitches || 0);
       const sCount = Number(row.strikes || 0);
       if (!pCount && !Number(row.so || 0) && !Number(row.bb || 0)) continue;
-      const m = pMap[name] || (pMap[name] = {
-        games: new Set(), bf: 0, pitches: 0, strikes: 0, balls: 0, called: 0,
-        swings: 0, whiffs: 0, fpTotal: 0, fpStrikes: 0, k: 0, bb: 0, h: 0, hr: 0, velos: []
-      });
+      const m = getPitcherBucket(row.team_name || row.team, row.season_year, name);
       m.games.add(row.game_id);
       m.pitches += pCount;
       m.strikes += sCount;
@@ -545,9 +548,9 @@
       m.h += Number(row.h || 0);
     }
 
-    const pitcherRows = Object.entries(pMap)
-      .map(([name, m]) => [
-        name, m.games.size, m.bf, m.pitches, m.strikes, m.balls,
+    const pitcherRows = Object.values(pMap)
+      .map((m) => [
+        m.team_name, m.season_year, m.pitcher, m.games.size, m.bf, m.pitches, m.strikes, m.balls,
         m.pitches ? round(m.strikes / m.pitches, 3) : 0,
         m.fpTotal ? round(m.fpStrikes / m.fpTotal, 3) : 0,
         m.swings ? round(m.whiffs / m.swings, 3) : 0,
@@ -557,12 +560,16 @@
         m.velos.length ? round(m.velos.reduce((a, b) => a + b, 0) / m.velos.length, 1) : '',
         m.velos.length ? round(Math.max(...m.velos), 1) : ''
       ])
-      .sort((a, b) => b[3] - a[3]);
+      .sort((a, b) => b[5] - a[5]);
 
     const bMap = {};
     for (const pa of pas || []) {
       const name = pa.batter || 'Unknown Batter';
-      const b = bMap[name] || (bMap[name] = {
+      const t = String(pa.team_name || '').trim();
+      const s = String(pa.season_year || '').trim();
+      const key = `${t}|${s}|${name}`;
+      const b = bMap[key] || (bMap[key] = {
+        team_name: t, season_year: s, batter: name,
         team: pa.batting_team || '', games: new Set(), pa: 0, ab: 0,
         h: 0, b1: 0, b2: 0, b3: 0, hr: 0, bb: 0, hbp: 0, sf: 0, k: 0, rbi: 0, pitches: 0, qab: 0
       });
@@ -586,22 +593,22 @@
       }
     }
 
-    const batterRows = Object.entries(bMap)
-      .map(([name, b]) => {
+    const batterRows = Object.values(bMap)
+      .map((b) => {
         const tb = b.b1 + 2 * b.b2 + 3 * b.b3 + 4 * b.hr;
         const avg = b.ab ? b.h / b.ab : 0;
         const obpDen = b.ab + b.bb + b.hbp + b.sf;
         const obp = obpDen ? (b.h + b.bb + b.hbp) / obpDen : 0;
         const slg = b.ab ? tb / b.ab : 0;
         return [
-          name, b.team, b.games.size, b.pa, b.ab, b.h, b.b1, b.b2, b.b3, b.hr,
+          b.team_name, b.season_year, b.batter, b.team, b.games.size, b.pa, b.ab, b.h, b.b1, b.b2, b.b3, b.hr,
           b.bb, b.hbp, b.k, b.rbi,
           round(avg, 3), round(obp, 3), round(slg, 3), round(obp + slg, 3),
           b.pa ? round(b.pitches / b.pa, 2) : 0,
           b.pa ? round(b.qab / b.pa, 3) : 0
         ];
       })
-      .sort((a, b) => b[17] - a[17]);
+      .sort((a, b) => b[19] - a[19]);
 
     return {
       pitcherTable: [HEADERS[TABS.PITCHERS], ...pitcherRows],
@@ -644,10 +651,10 @@
     await ensureBoxScoreTab(token, spreadsheetId, meta);
 
     const ranges = [
-      `${TABS.GAMES}!A:N`,
-      `${TABS.PA}!A:Z`,
-      `${TABS.PITCHES}!A:X`,
-      `${TABS.BOX_SCORE}!A:R`
+      `${TABS.GAMES}!A:P`,
+      `${TABS.PA}!A:AB`,
+      `${TABS.PITCHES}!A:Z`,
+      `${TABS.BOX_SCORE}!A:T`
     ].map((r) => `ranges=${encodeURIComponent(r)}`).join('&');
 
     const batch = await sheetsFetch(token, `${SHEETS_API}/${spreadsheetId}/values:batchGet?${ranges}`);
@@ -687,12 +694,12 @@
       method: 'POST',
       body: JSON.stringify({
         ranges: [
-          `${TABS.GAMES}!A:N`,
-          `${TABS.PA}!A:Z`,
-          `${TABS.PITCHES}!A:X`,
-          `${TABS.BOX_SCORE}!A:R`,
-          `${TABS.PITCHERS}!A:Q`,
-          `${TABS.BATTERS}!A:T`
+          `${TABS.GAMES}!A:P`,
+          `${TABS.PA}!A:AB`,
+          `${TABS.PITCHES}!A:Z`,
+          `${TABS.BOX_SCORE}!A:T`,
+          `${TABS.PITCHERS}!A:S`,
+          `${TABS.BATTERS}!A:V`
         ]
       })
     });

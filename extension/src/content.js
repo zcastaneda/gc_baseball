@@ -18,10 +18,16 @@
   const SCRIMMAGE_TEXT = /\b(scrimmage|scrim|exhibition|intrasquad|intra-squad)\b/i;
 
   const capturedPayloads = [];
+  const teamMetaCache = new Map(); // teamId -> { team_name, season_year }
   let lastUrl = window.location.href;
 
   function extractGameIdFromUrl(url) {
     const m = String(url || '').match(/\/(?:schedule|games|event|game)\/([a-zA-Z0-9_-]{8,})/);
+    return m ? m[1] : '';
+  }
+
+  function extractTeamIdFromUrl(url) {
+    const m = String(url || '').match(/\/teams\/([a-zA-Z0-9_-]+)/);
     return m ? m[1] : '';
   }
 
@@ -42,6 +48,94 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  function cacheTeamMetaFromRecord(record) {
+    if (!record || !window.GCParser || typeof window.GCParser.extractTeamSeasonFromPayloads !== 'function') return;
+    const urlTeamId = extractTeamIdFromUrl(window.location.href) || extractTeamIdFromUrl(record.url);
+    const extracted = window.GCParser.extractTeamSeasonFromPayloads([record], {
+      url: window.location.href,
+      team_id: urlTeamId
+    });
+    const key = extracted.team_id || urlTeamId || '_active';
+    if (extracted.team_name || extracted.season_year) {
+      const prev = teamMetaCache.get(key) || {};
+      teamMetaCache.set(key, {
+        team_name: extracted.team_name || prev.team_name || '',
+        season_year: extracted.season_year || prev.season_year || ''
+      });
+    }
+  }
+
+  function extractTeamSeasonContext(gameDateFallback) {
+    const url = window.location.href;
+    const teamId = extractTeamIdFromUrl(url);
+    const cached = (teamId && teamMetaCache.get(teamId)) || teamMetaCache.get('_active') || {};
+
+    let apiTeam = '';
+    let apiSeason = '';
+    if (window.GCParser && typeof window.GCParser.extractTeamSeasonFromPayloads === 'function') {
+      const res = window.GCParser.extractTeamSeasonFromPayloads(capturedPayloads, {
+        url,
+        team_id: teamId,
+        game_date: gameDateFallback || ''
+      });
+      apiTeam = res.team_name || '';
+      apiSeason = res.season_year || '';
+    }
+
+    let domTeam = '';
+    let domSeason = '';
+
+    // Look for team name in breadcrumb/header links pointing to /teams/<teamId>
+    if (teamId) {
+      const teamLink = document.querySelector(`a[href*="/teams/${teamId}"]`);
+      if (teamLink) {
+        const txt = (teamLink.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length >= 2 && txt.length <= 64 && !/^(schedule|team|roster|stats|plays|video|home|back)$/i.test(txt)) {
+          domTeam = txt;
+        }
+      }
+    }
+
+    const headerEls = Array.from(
+      document.querySelectorAll('header h1, header h2, nav a, [data-testid*="team-name"], [class*="TeamHeader"], [class*="Season"]')
+    );
+    const headerTexts = headerEls
+      .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const headerJoined = `${document.title || ''} ${headerTexts.join(' ')} ${(document.body && document.body.textContent || '').slice(0, 1200)}`;
+
+    const seasonMatch =
+      headerJoined.match(/\b(Spring|Summer|Fall|Autumn|Winter)\s*[-–/]?\s*(20\d{2})\b/i) ||
+      headerJoined.match(/\b(20\d{2})\s*[-–/]?\s*(Spring|Summer|Fall|Autumn|Winter)\b/i);
+    if (seasonMatch) {
+      const sWord = /20\d{2}/.test(seasonMatch[1]) ? seasonMatch[2] : seasonMatch[1];
+      const yWord = /20\d{2}/.test(seasonMatch[1]) ? seasonMatch[1] : seasonMatch[2];
+      domSeason = window.GCParser && window.GCParser.formatSeasonYear
+        ? window.GCParser.formatSeasonYear(sWord, yWord, gameDateFallback)
+        : `${sWord} ${yWord}`;
+    }
+
+    if (!domTeam && isOnScheduleListPage()) {
+      const h1 = document.querySelector('h1, [class*="TeamName"]');
+      const h1Txt = h1 ? (h1.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      if (h1Txt && h1Txt.length >= 2 && h1Txt.length <= 64 && !/^(schedule|events|games)$/i.test(h1Txt)) {
+        domTeam = h1Txt;
+      }
+    }
+
+    const teamName = apiTeam || cached.team_name || domTeam || '';
+    const rawSeason = apiSeason || cached.season_year || domSeason || '';
+    const seasonYear = window.GCParser && window.GCParser.formatSeasonYear
+      ? window.GCParser.formatSeasonYear(rawSeason, rawSeason, gameDateFallback || '')
+      : rawSeason;
+
+    if (teamId && (teamName || seasonYear)) {
+      teamMetaCache.set(teamId, { team_name: teamName, season_year: seasonYear });
+    }
+
+    return { team_id: teamId, team_name: teamName, season_year: seasonYear };
+  }
+
   // Receive passive API payloads from MAIN-world page-hook.js
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
@@ -59,6 +153,10 @@
     if (idx >= 0) capturedPayloads[idx] = record;
     else capturedPayloads.push(record);
 
+    if (/\/teams\b|\/schedule\b|\/game-summaries\b/i.test(String(msg.url || ''))) {
+      cacheTeamMetaFromRecord(record);
+    }
+
     if (capturedPayloads.length > MAX_CAPTURED_PAYLOADS) {
       capturedPayloads.shift();
     }
@@ -72,6 +170,7 @@
   function discoverScheduleGames(accumulatedMap, excludedSet) {
     const byId = accumulatedMap || new Map();
     const excluded = excludedSet || new Set();
+    const teamCtx = extractTeamSeasonContext('');
 
     // 1. Authoritative source: passively captured /schedule & /game-summaries JSON
     if (window.GCParser && typeof window.GCParser.extractScheduleFromPayloads === 'function') {
@@ -87,6 +186,8 @@
         byId.set(g.gameId, {
           ...(prev || {}),
           ...g,
+          teamName: g.teamName || teamCtx.team_name || (prev && prev.teamName) || '',
+          seasonYear: g.seasonYear || teamCtx.season_year || (prev && prev.seasonYear) || '',
           isScrimmage: isScrim,
           gameType: isScrim ? 'scrimmage' : 'regular'
         });
@@ -131,12 +232,16 @@
         if (!isNaN(parsed.getTime())) dateStr = parsed.toISOString().slice(0, 10);
       }
 
+      const fallbackSeason = teamCtx.season_year || (dateStr ? dateStr.slice(0, 4) : '');
+
       if (!byId.has(gameId)) {
         byId.set(gameId, {
           gameId,
           url: canonicalUrl,
           title: text.slice(0, 72) || `Game ${gameId.slice(0, 8)}`,
           date: dateStr,
+          teamName: teamCtx.team_name || '',
+          seasonYear: fallbackSeason,
           isCompleted: looksCompleted,
           eventType: 'game',
           isScrimmage,
@@ -151,6 +256,8 @@
         }
         if (!existing.title && text) existing.title = text.slice(0, 72);
         if (!existing.date && dateStr) existing.date = dateStr;
+        if (!existing.teamName && teamCtx.team_name) existing.teamName = teamCtx.team_name;
+        if (!existing.seasonYear && fallbackSeason) existing.seasonYear = fallbackSeason;
         existing.url = canonicalUrl;
       }
     }
@@ -269,8 +376,13 @@
       }
     }
 
+    const teamSeason = extractTeamSeasonContext(gameDate);
+
     return {
       game_id: gameId,
+      team_id: teamSeason.team_id || '',
+      team_name: teamSeason.team_name || '',
+      season_year: teamSeason.season_year || (gameDate ? gameDate.slice(0, 4) : ''),
       away_team: awayTeam || 'Away Team',
       home_team: homeTeam || 'Home Team',
       game_date: gameDate,
@@ -511,7 +623,15 @@
       }
     }
 
-    const gameMeta = result && result.game ? { ...result.game, game_type: meta.game_type, is_scrimmage: meta.is_scrimmage } : meta;
+    const gameMeta = result && result.game
+      ? {
+          ...result.game,
+          team_name: result.game.team_name || meta.team_name,
+          season_year: result.game.season_year || meta.season_year,
+          game_type: meta.game_type,
+          is_scrimmage: meta.is_scrimmage
+        }
+      : meta;
     const boxScoreStats = captureBoxScoreStats(gameMeta, result ? result.pitches : []);
 
     if (!result && boxScoreStats.length > 0) {
@@ -520,6 +640,8 @@
         schemaVersion: window.GCParser ? window.GCParser.SCHEMA_VERSION : '1.0.0',
         game: {
           game_id: meta.game_id || `gc-box-${Date.now()}`,
+          team_name: meta.team_name || '',
+          season_year: meta.season_year || (meta.game_date ? meta.game_date.slice(0, 4) : ''),
           game_date: meta.game_date,
           game_type: meta.game_type,
           is_scrimmage: meta.is_scrimmage,
@@ -545,6 +667,12 @@
       if (!result.game.total_pitches) {
         result.game.total_pitches = result.pitches.length || sumBoxScorePitchingPitches(boxScoreStats);
       }
+    }
+
+    if (result && window.GCParser && typeof window.GCParser.stampTeamAndSeason === 'function') {
+      const finalTeam = (result.game && result.game.team_name) || meta.team_name || '';
+      const finalSeason = (result.game && result.game.season_year) || meta.season_year || '';
+      window.GCParser.stampTeamAndSeason(result, finalTeam, finalSeason);
     }
 
     return {

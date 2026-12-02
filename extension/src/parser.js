@@ -376,6 +376,177 @@
   }
 
   /**
+   * Normalize a season name and year into a consistent "Season YYYY" label (e.g. "Fall 2026"),
+   * falling back to the 4-digit year from game_date if no season name is present.
+   */
+  function formatSeasonYear(seasonName, seasonYear, fallbackDateStr) {
+    const rawName = cleanText(seasonName);
+    const rawYear = cleanText(seasonYear);
+
+    let seasonWord = '';
+    let yearStr = '';
+
+    const combined = `${rawName} ${rawYear}`.trim();
+    const sMatch = combined.match(/\b(spring|summer|fall|autumn|winter)\b/i);
+    if (sMatch) {
+      const w = sMatch[1].toLowerCase();
+      seasonWord = w === 'autumn' ? 'Fall' : (w.charAt(0).toUpperCase() + w.slice(1));
+    }
+
+    const yMatch = rawYear.match(/\b(20\d{2}|19\d{2})\b/) || rawName.match(/\b(20\d{2}|19\d{2})\b/);
+    if (yMatch) {
+      yearStr = yMatch[1];
+    } else if (fallbackDateStr) {
+      const fdMatch = String(fallbackDateStr).match(/\b(20\d{2}|19\d{2})\b/);
+      if (fdMatch) yearStr = fdMatch[1];
+    }
+
+    if (seasonWord && yearStr) return `${seasonWord} ${yearStr}`;
+    if (rawName && /\b20\d{2}\b/.test(rawName)) return rawName;
+    if (yearStr) return yearStr;
+    if (seasonWord) return seasonWord;
+    return '';
+  }
+
+  /**
+   * Extract the active GameChanger team name and season-year from intercepted /teams, /me/teams,
+   * /schedule, or game payloads, matched to the team ID in the active URL when available.
+   */
+  function extractTeamSeasonFromPayloads(payloads, context) {
+    const ctx = context || {};
+    const urlStr = String(ctx.source_url || ctx.url || '');
+    const urlTeamMatch = urlStr.match(/\/teams\/([a-zA-Z0-9_-]+)/);
+    const targetTeamId = cleanText(ctx.team_id || (urlTeamMatch ? urlTeamMatch[1] : ''));
+
+    let bestTeamName = '';
+    let bestSeasonName = '';
+    let bestSeasonYear = '';
+    let bestScore = -1;
+
+    function considerTeamObj(obj, sourceUrl) {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+      const objId = cleanText(obj.id || obj.team_id || '');
+      const objName = cleanText(obj.name || obj.team_name || obj.display_name || '');
+      const objSeason = cleanText(obj.season_name || obj.season || '');
+      const objYear = cleanText(obj.season_year || obj.year || '');
+
+      if (!objName && !objSeason && !objYear) return;
+
+      // Require team-like fields or a /teams endpoint so player/event objects don't hijack team_name
+      const isTeamEndpoint = /\/teams(?:\/[^/]+)?(?:\?|$)/i.test(sourceUrl) || /\/me\/teams\b/i.test(sourceUrl);
+      const looksLikeTeam = Boolean(
+        objSeason || objYear || obj.sport || obj.ngb || obj.age_group || obj.competition_level || obj.team_name || isTeamEndpoint
+      );
+      if (!looksLikeTeam) return;
+      // Exclude player objects that happen to live under /teams/<id>/players
+      if (/\/players\b|\/roster\b/i.test(sourceUrl) && (obj.first_name || obj.last_name)) return;
+
+      let score = 0;
+      if (targetTeamId && objId && objId === targetTeamId) score += 100;
+      else if (targetTeamId && new RegExp(`/teams/${targetTeamId}(?:\\?|$|/)`, 'i').test(sourceUrl)) score += 60;
+      else if (isTeamEndpoint) score += 20;
+      if (objName) score += 10;
+      if (objSeason) score += 8;
+      if (objYear) score += 8;
+
+      if (score > bestScore) {
+        bestScore = score;
+        if (objName) bestTeamName = objName;
+        if (objSeason) bestSeasonName = objSeason;
+        if (objYear) bestSeasonYear = objYear;
+      } else if (score === bestScore) {
+        if (!bestTeamName && objName) bestTeamName = objName;
+        if (!bestSeasonName && objSeason) bestSeasonName = objSeason;
+        if (!bestSeasonYear && objYear) bestSeasonYear = objYear;
+      }
+    }
+
+    for (const entry of payloads || []) {
+      const u = String((entry && entry.url) || '');
+      const d = entry && entry.data !== undefined ? entry.data : entry;
+      if (!d || typeof d !== 'object') continue;
+
+      if (Array.isArray(d)) {
+        for (const item of d) {
+          considerTeamObj(item, u);
+          if (item && item.team) considerTeamObj(item.team, u);
+          if (item && item.own_team) considerTeamObj(item.own_team, u);
+        }
+      } else {
+        considerTeamObj(d, u);
+        if (d.team) considerTeamObj(d.team, u);
+        if (d.own_team) considerTeamObj(d.own_team, u);
+        if (Array.isArray(d.teams)) {
+          for (const t of d.teams) considerTeamObj(t, u);
+        }
+      }
+    }
+
+    const teamName = cleanText(bestTeamName || ctx.team_name || '');
+    const seasonYear = formatSeasonYear(
+      bestSeasonName || ctx.season_name || ctx.season_year || '',
+      bestSeasonYear || ctx.season_year || '',
+      ctx.game_date || ''
+    );
+
+    return {
+      team_id: targetTeamId,
+      team_name: teamName,
+      season_year: seasonYear
+    };
+  }
+
+  /**
+   * Stamp consistent team_name and season_year onto a game bundle and every child record
+   * (plateAppearances, pitches, boxScoreStats) so multi-team / multi-season pulls stay separated.
+   */
+  function stampTeamAndSeason(bundle, teamName, seasonYear) {
+    if (!bundle || typeof bundle !== 'object') return bundle;
+    const g = bundle.game || null;
+    const resolvedTeam = cleanText(
+      teamName ||
+      (g && g.team_name) ||
+      (g && g.home_team && !/^home(?:\s+team)?$/i.test(g.home_team) ? g.home_team : '') ||
+      (g && g.away_team && !/^away(?:\s+team)?$/i.test(g.away_team) ? g.away_team : '')
+    );
+    const resolvedSeason = formatSeasonYear(
+      seasonYear || (g && g.season_year) || '',
+      seasonYear || (g && g.season_year) || '',
+      (g && g.game_date) || ''
+    );
+
+    if (g) {
+      g.team_name = resolvedTeam;
+      g.season_year = resolvedSeason;
+    }
+    if (Array.isArray(bundle.plateAppearances)) {
+      for (const pa of bundle.plateAppearances) {
+        if (pa && typeof pa === 'object') {
+          pa.team_name = resolvedTeam;
+          pa.season_year = resolvedSeason;
+        }
+      }
+    }
+    if (Array.isArray(bundle.pitches)) {
+      for (const p of bundle.pitches) {
+        if (p && typeof p === 'object') {
+          p.team_name = resolvedTeam;
+          p.season_year = resolvedSeason;
+        }
+      }
+    }
+    if (Array.isArray(bundle.boxScoreStats)) {
+      for (const row of bundle.boxScoreStats) {
+        if (row && typeof row === 'object') {
+          row.team_name = resolvedTeam;
+          row.season_year = resolvedSeason;
+        }
+      }
+    }
+    return bundle;
+  }
+
+  /**
    * Parse GameChanger's captured JSON network payloads into normalized tables.
    */
   function parseGameChangerPayloads(payloads, context) {
@@ -398,7 +569,7 @@
         if (gm) gameId = gm[1];
       }
       if (data && typeof data === 'object') {
-        if (!gameId && (data.game_id || data.game_stream_id || data.id)) {
+        if (!gameId && (data.game_id || data.game_stream_id || data.id) && !/\/teams(?:\/[^/]+)?(?:\?|$)/i.test(url)) {
           const candidate = String(data.game_id || data.game_stream_id || data.id);
           if (candidate.length >= 8) gameId = candidate;
         }
@@ -419,6 +590,12 @@
       gameId = `gc-${slugify(awayTeam)}-${slugify(homeTeam)}-${gameDate}-${hashString(sourceUrl || Date.now())}`;
     }
 
+    const teamSeason = extractTeamSeasonFromPayloads(payloads, {
+      ...ctx,
+      source_url: sourceUrl,
+      game_date: gameDate
+    });
+
     function isScheduleLikePayload(url, data) {
       if (/\/teams\/[^/]+\/schedule\b/i.test(url)) return true;
       const arr = Array.isArray(data) ? data : (data && Array.isArray(data.events) ? data.events : null);
@@ -433,7 +610,15 @@
     // Strategy B: Evaluate ALL raw "events" JSON streams (excluding team schedule endpoints) and pick the richest one
     let bestEvents = null;
 
-    const baseMeta = { gameId, gameDate, awayTeam, homeTeam, sourceUrl };
+    const baseMeta = {
+      gameId,
+      gameDate,
+      awayTeam,
+      homeTeam,
+      teamName: teamSeason.team_name,
+      seasonYear: teamSeason.season_year,
+      sourceUrl
+    };
 
     for (const p of payloads || []) {
       const u = String(p && p.url || '');
@@ -543,22 +728,25 @@
     const playsPitchCount = bestPlays ? bestPlays.pitches.length : 0;
     const eventsPitchCount = bestEvents ? bestEvents.pitches.length : 0;
 
+    let chosen = null;
     if (eventsPitchCount > playsPitchCount && eventsPitchCount > 0) {
       if (bestPlays && bestPlays.plateAppearances.length > 0 && bestEvents.plateAppearances.length === 0) {
         bestPlays.pitches = bestEvents.pitches;
         bestPlays.game.total_pitches = bestEvents.pitches.length;
-        return bestPlays;
+        chosen = bestPlays;
+      } else {
+        chosen = enrichWithPlaysMetadata(bestEvents, bestPlays);
       }
-      return enrichWithPlaysMetadata(bestEvents, bestPlays);
+    } else if (bestPlays && playsPitchCount > 0) {
+      chosen = bestPlays;
+    } else if (bestPlays && bestPlays.plateAppearances.length > 0) {
+      chosen = bestPlays;
+    } else if (bestEvents && bestEvents.plateAppearances.length > 0) {
+      chosen = bestEvents;
     }
-    if (bestPlays && playsPitchCount > 0) {
-      return bestPlays;
-    }
-    if (bestPlays && bestPlays.plateAppearances.length > 0) {
-      return bestPlays;
-    }
-    if (bestEvents && bestEvents.plateAppearances.length > 0) {
-      return bestEvents;
+
+    if (chosen) {
+      return stampTeamAndSeason(chosen, teamSeason.team_name, teamSeason.season_year);
     }
 
     return {
@@ -1751,26 +1939,32 @@
 
     const maxInning = plateAppearances.reduce((m, p) => Math.max(m, p.inning), 1);
 
-    return {
-      schemaVersion: SCHEMA_VERSION,
-      game: {
-        game_id: gameId,
-        game_date: gameDate,
-        away_team: awayTeam,
-        home_team: homeTeam,
-        away_score: scoreAway,
-        home_score: scoreHome,
-        innings: maxInning,
-        total_pa: plateAppearances.length,
-        total_pitches: pitches.length,
-        source: opts.source || 'gc-dom-text',
-        synced_at: new Date().toISOString(),
-        source_url: sourceUrl
+    return stampTeamAndSeason(
+      {
+        schemaVersion: SCHEMA_VERSION,
+        game: {
+          game_id: gameId,
+          team_name: cleanText(opts.team_name || ''),
+          season_year: formatSeasonYear(opts.season_name || opts.season_year || '', opts.season_year || '', gameDate),
+          game_date: gameDate,
+          away_team: awayTeam,
+          home_team: homeTeam,
+          away_score: scoreAway,
+          home_score: scoreHome,
+          innings: maxInning,
+          total_pa: plateAppearances.length,
+          total_pitches: pitches.length,
+          source: opts.source || 'gc-dom-text',
+          synced_at: new Date().toISOString(),
+          source_url: sourceUrl
+        },
+        plateAppearances,
+        pitches,
+        playerMap: {}
       },
-      plateAppearances,
-      pitches,
-      playerMap: {}
-    };
+      opts.team_name || '',
+      opts.season_year || opts.season_name || ''
+    );
   }
 
   /**
@@ -2141,9 +2335,11 @@
 
       out.push({
         game_id: m.game_id || '',
+        team_name: cleanText(m.team_name || r.team_name || m.team || r.team || ''),
+        season_year: formatSeasonYear(m.season_year || m.season_name || r.season_year || '', m.season_year || r.season_year || '', m.game_date || ''),
         game_date: m.game_date || '',
         game_type: m.game_type || 'regular',
-        team: r.team || m.team || '',
+        team: r.team || m.team || m.team_name || '',
         stat_group: inferredGroup,
         player,
         pa: pick('pa', 'plateappearances'),
@@ -2335,6 +2531,7 @@
     const excludedIds = new Set();
     const teamMatch = String(currentUrl || '').match(/\/teams\/([a-zA-Z0-9_-]+)/);
     const teamId = teamMatch ? teamMatch[1] : '';
+    const teamSeason = extractTeamSeasonFromPayloads(payloads, { url: currentUrl, team_id: teamId });
 
     for (const entry of payloads || []) {
       const url = String(entry.url || '');
@@ -2432,12 +2629,15 @@
           ? `https://web.gc.com/teams/${teamId}/schedule/${id}`
           : `https://web.gc.com/games/${id}`;
 
+        const gameDateStr = (startDate && !isNaN(startDate.getTime()) ? startDate.toISOString().slice(0, 10) : '');
         const prev = gamesById.get(id);
         gamesById.set(id, {
           gameId: id,
           url: (prev && prev.url) || gameUrl,
           title: cleanText(opponent) || (prev && prev.title) || 'Game',
-          date: (startDate && !isNaN(startDate.getTime()) ? startDate.toISOString().slice(0, 10) : '') || (prev && prev.date) || '',
+          date: gameDateStr || (prev && prev.date) || '',
+          teamName: teamSeason.team_name || (prev && prev.teamName) || '',
+          seasonYear: teamSeason.season_year || formatSeasonYear('', '', gameDateStr) || (prev && prev.seasonYear) || '',
           isCompleted: Boolean(hasScore || isPast || (prev && prev.isCompleted)),
           eventType: 'game',
           isScrimmage: Boolean(isScrimmage || (prev && prev.isScrimmage)),
@@ -2448,7 +2648,9 @@
 
     return {
       games: Array.from(gamesById.values()),
-      excludedIds: Array.from(excludedIds)
+      excludedIds: Array.from(excludedIds),
+      teamName: teamSeason.team_name,
+      seasonYear: teamSeason.season_year
     };
   }
 
@@ -2473,6 +2675,9 @@
     SCHEMA_VERSION,
     isOutcomeSentence,
     extractPitcherFromText,
+    formatSeasonYear,
+    extractTeamSeasonFromPayloads,
+    stampTeamAndSeason,
     classifyPitch,
     classifyOutcome,
     extractBatterName,
