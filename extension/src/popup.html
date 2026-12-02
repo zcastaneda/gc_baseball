@@ -11,7 +11,7 @@
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">&#9918;</div>
       <div>
-        <h1>GC Pitch &amp; Play Sync</h1>
+        <h1>GC Pitch &amp; Play Sync <span id="app-version" class="version-badge">v1.4.5</span></h1>
         <p class="subtitle">Private OAuth (drive.file) &bull; Pitch Logs</p>
       </div>
     </div>
@@ -98,6 +98,7 @@
         </button>
         <div class="action-row">
           <button id="btn-sync-all" class="btn btn-secondary">Sync All to Sheet</button>
+          <button id="btn-download-log" class="btn btn-ghost" title="Download the latest capture/sync run log file">Run Log</button>
           <button id="btn-export-raw" class="btn btn-ghost" title="Download raw intercepted GC API JSON for inspection">Raw JSON</button>
         </div>
       </div>
@@ -175,6 +176,11 @@
       <label class="checkbox-row">
         <input id="check-auto-sync" type="checkbox" checked />
         <span>Auto-sync to my private sheet after capture</span>
+      </label>
+
+      <label class="checkbox-row" style="margin-top:4px;">
+        <input id="check-auto-log" type="checkbox" checked />
+        <span>Auto-save a <code>.log</code> file to Downloads for each run</span>
       </label>
 
       <div id="settings-feedback" class="feedback hidden" role="status"></div>

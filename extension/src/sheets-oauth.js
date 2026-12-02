@@ -238,8 +238,23 @@
   }
 
   /**
+   * Append a local timestamp (YYYY-MM-DD HH:MM:SS) to a spreadsheet title so every
+   * newly created Google Sheet is clearly differentiated in Google Drive.
+   */
+  function formatTimestampedSheetTitle(baseTitle, dateObj) {
+    const base = String(baseTitle || 'GameChanger Pitch & Play Log').trim() || 'GameChanger Pitch & Play Log';
+    if (/\(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\)$/.test(base)) {
+      return base;
+    }
+    const d = dateObj instanceof Date ? dateObj : new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return `${base} (${stamp})`;
+  }
+
+  /**
    * Build the JSON body for creating a dedicated GameChanger spreadsheet with
-   * all 6 tabs and frozen header rows.
+   * all 7 tabs and frozen header rows.
    */
   function buildSpreadsheetCreateBody(title) {
     const tabOrder = [
@@ -254,7 +269,7 @@
 
     return {
       properties: {
-        title: title || 'GameChanger Pitch & Play Log'
+        title: title || formatTimestampedSheetTitle('GameChanger Pitch & Play Log')
       },
       sheets: tabOrder.map((name, idx) => ({
         properties: {
@@ -274,9 +289,10 @@
    * initialize headers, dashboard KPI formulas, styling, and native Google Sheets charts.
    */
   async function createGameChangerSpreadsheet(token, title) {
+    const stampedTitle = formatTimestampedSheetTitle(title);
     const created = await sheetsFetch(token, SHEETS_API, {
       method: 'POST',
-      body: JSON.stringify(buildSpreadsheetCreateBody(title))
+      body: JSON.stringify(buildSpreadsheetCreateBody(stampedTitle))
     });
 
     const spreadsheetId = created.spreadsheetId;
@@ -714,6 +730,7 @@
     getSessionToken,
     signIn,
     signOut,
+    formatTimestampedSheetTitle,
     buildSpreadsheetCreateBody,
     createGameChangerSpreadsheet,
     rowsToObjects,

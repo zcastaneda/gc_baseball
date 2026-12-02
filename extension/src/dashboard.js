@@ -1007,7 +1007,20 @@
     document.documentElement.dataset.theme = next;
   });
 
+  function renderAppVersion() {
+    try {
+      const version = extApi && extApi.runtime && typeof extApi.runtime.getManifest === 'function'
+        ? extApi.runtime.getManifest().version
+        : '';
+      if (!version) return;
+      const badge = $('app-version');
+      if (badge) badge.textContent = `v${version}`;
+      document.title = `GameChanger Pitch & Play Lab v${version}`;
+    } catch (_) {}
+  }
+
   // Init
+  renderAppVersion();
   loadSavedSheetsConfig();
   if (isExtensionEnv) {
     $('src-extension').classList.remove('hidden');
