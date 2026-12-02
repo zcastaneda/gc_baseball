@@ -748,6 +748,7 @@
         const resp = await sendBgMessage({
           type: 'GC_SAVE_AND_SYNC_GAME',
           payload: res.data,
+          capturedEndpoints: res.capturedEndpoints || [],
           autoSync: true
         });
         const pitchN = (res.data.pitches || []).length;

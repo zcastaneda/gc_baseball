@@ -242,6 +242,9 @@
     $('input-redirect-uri').value = state.redirectUri || '';
     $('input-client-id').value = state.settings.oauthClientId || '';
     $('check-auto-sync').checked = state.settings.autoSyncOnCapture !== false;
+    if ($('check-auto-log')) {
+      $('check-auto-log').checked = state.settings.autoDownloadRunLog !== false;
+    }
 
     const dot = $('oauth-dot');
     const statusTitle = $('oauth-status-title');
@@ -433,6 +436,7 @@
     const saved = await sendBg({
       type: 'GC_SAVE_AND_SYNC_GAME',
       payload: captured.data,
+      capturedEndpoints: captured.capturedEndpoints || [],
       autoSync: true
     });
 
@@ -479,6 +483,19 @@
       );
     }
   });
+
+  if ($('btn-download-log')) {
+    $('btn-download-log').addEventListener('click', async () => {
+      const res = await sendBg({ type: 'GC_GET_LAST_RUN_LOG' });
+      if (!res.ok || !res.log) {
+        showFeedback('capture-feedback', (res && res.error) || 'No run log recorded yet.', false);
+        return;
+      }
+      const baseName = String(res.log.filename || 'gc-sync-run.log').split('/').pop();
+      downloadFile(baseName, res.log.content, 'text/plain;charset=utf-8');
+      showFeedback('capture-feedback', `Downloaded run log (${baseName}).`, true);
+    });
+  }
 
   $('btn-export-raw').addEventListener('click', async () => {
     if (!state.activeTab || !state.activeTab.url.startsWith('https://web.gc.com/')) {
@@ -606,6 +623,17 @@
       }
     });
   });
+
+  if ($('check-auto-log')) {
+    $('check-auto-log').addEventListener('change', async (e) => {
+      await sendBg({
+        type: 'GC_SAVE_SETTINGS',
+        settings: {
+          autoDownloadRunLog: e.target.checked
+        }
+      });
+    });
+  }
 
   function renderAppVersion() {
     try {

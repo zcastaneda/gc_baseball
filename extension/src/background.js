@@ -11,20 +11,27 @@
 if (typeof self.GCSheetsOAuth === 'undefined' && typeof importScripts === 'function') {
   importScripts('sheets-oauth.js');
 }
+if (typeof self.GCRunLogger === 'undefined' && typeof importScripts === 'function') {
+  importScripts('run-logger.js');
+}
 
 const extApi = typeof browser !== 'undefined' ? browser : chrome;
 
 const STORAGE_KEYS = {
   GAMES: 'gc_captured_games_v1',
-  SETTINGS: 'gc_sync_settings_v2'
+  SETTINGS: 'gc_sync_settings_v2',
+  RUN_LOGS: 'gc_run_logs_v1'
 };
+
+const MAX_STORED_RUN_LOGS = 10;
 
 const DEFAULT_SETTINGS = {
   oauthClientId: '',
   spreadsheetId: '',
   spreadsheetUrl: '',
   spreadsheetTitle: '',
-  autoSyncOnCapture: true
+  autoSyncOnCapture: true,
+  autoDownloadRunLog: true
 };
 
 // Live Schedule Batch Capture state
@@ -38,8 +45,72 @@ const batchState = {
   synced: 0,
   currentTitle: '',
   statusMessage: '',
+  lastLogFilename: '',
   helperTabId: null
 };
+
+function getAppVersion() {
+  try {
+    return (extApi && extApi.runtime && typeof extApi.runtime.getManifest === 'function' && extApi.runtime.getManifest().version) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+async function getStoredRunLogs() {
+  const res = await extApi.storage.local.get(STORAGE_KEYS.RUN_LOGS);
+  return Array.isArray(res[STORAGE_KEYS.RUN_LOGS]) ? res[STORAGE_KEYS.RUN_LOGS] : [];
+}
+
+async function downloadRunLogFile(logRecord) {
+  if (!logRecord || !logRecord.content || !extApi || !extApi.downloads || !extApi.downloads.download) {
+    return { ok: false, error: 'Downloads API unavailable.' };
+  }
+  try {
+    let url = '';
+    let shouldRevoke = false;
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([logRecord.content], { type: 'text/plain;charset=utf-8' });
+      url = URL.createObjectURL(blob);
+      shouldRevoke = true;
+    } else {
+      url = `data:text/plain;charset=utf-8,${encodeURIComponent(logRecord.content)}`;
+    }
+    const opts = {
+      url,
+      filename: logRecord.filename,
+      saveAs: false,
+      conflictAction: 'uniquify'
+    };
+    const dl = extApi.downloads.download(opts);
+    if (dl && typeof dl.then === 'function') {
+      await dl;
+    }
+    if (shouldRevoke) {
+      setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 10000);
+    }
+    return { ok: true, filename: logRecord.filename };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+async function saveAndEmitRunLog(logRecord, settings) {
+  if (!logRecord) return null;
+  try {
+    const existing = await getStoredRunLogs();
+    const updated = [logRecord, ...existing].slice(0, MAX_STORED_RUN_LOGS);
+    await extApi.storage.local.set({ [STORAGE_KEYS.RUN_LOGS]: updated });
+  } catch (_) {}
+
+  const cfg = settings || (await getSettings());
+  if (cfg.autoDownloadRunLog !== false) {
+    await downloadRunLogFile(logRecord);
+  }
+  return logRecord;
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -151,7 +222,7 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
  * Sequentially walk through a list of schedule games in a single inactive helper tab,
  * capturing Plays + Pitch Logs + Box Score Stats for each game and syncing to Sheets.
  */
-async function runScheduleBatch(queue) {
+async function runScheduleBatch(queue, batchMeta) {
   batchState.running = true;
   batchState.cancelRequested = false;
   batchState.total = queue.length;
@@ -160,13 +231,27 @@ async function runScheduleBatch(queue) {
   batchState.failed = 0;
   batchState.synced = 0;
   batchState.currentTitle = '';
+  batchState.lastLogFilename = '';
   batchState.statusMessage = `Starting batch capture for ${queue.length} game(s)...`;
 
   const settings = await getSettings();
   const hasToken = Boolean(await self.GCSheetsOAuth.getSessionToken());
   const canAutoSync = Boolean(settings.autoSyncOnCapture && settings.spreadsheetId && hasToken);
 
+  const runLog = self.GCRunLogger.createRunLog('batch-schedule', {
+    version: getAppVersion(),
+    spreadsheetId: settings.spreadsheetId,
+    spreadsheetTitle: settings.spreadsheetTitle
+  });
+  const meta = batchMeta || {};
+  runLog.log(
+    'INFO',
+    `Starting schedule batch capture: queued=${queue.length} (discovered=${meta.discoveredCount ?? queue.length}, filter=${meta.gameTypeFilter || 'all'}, skipCaptured=${Boolean(meta.skipCaptured)}, onlyCompleted=${Boolean(meta.onlyCompleted)}, autoSync=${canAutoSync})`
+  );
+
   let helperTab = null;
+  let totalPAs = 0;
+  let totalPitches = 0;
 
   try {
     helperTab = await extApi.tabs.create({ url: queue[0].url, active: false });
@@ -175,12 +260,14 @@ async function runScheduleBatch(queue) {
     for (let i = 0; i < queue.length; i++) {
       if (batchState.cancelRequested) {
         batchState.statusMessage = `Stopped after ${batchState.processed}/${batchState.total} games.`;
+        runLog.log('WARN', `Batch stopped by user after ${batchState.processed}/${batchState.total} game(s).`);
         break;
       }
 
       const item = queue[i];
       batchState.currentTitle = item.title || item.gameId;
       batchState.statusMessage = `(${i + 1}/${queue.length}) Loading ${batchState.currentTitle}...`;
+      runLog.log('INFO', `(${i + 1}/${queue.length}) Loading ${batchState.currentTitle} [${item.gameId || 'no-id'}]`);
 
       if (i > 0) {
         await extApi.tabs.update(helperTab.id, { url: item.url });
@@ -193,17 +280,20 @@ async function runScheduleBatch(queue) {
       batchState.statusMessage = `(${i + 1}/${queue.length}) Extracting Plays & Stats: ${batchState.currentTitle}...`;
 
       let captured = null;
+      let lastErr = '';
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           captured = await sendMessageToTab(helperTab.id, { type: 'GC_CAPTURE_GAME_AUTOMATED' });
           if (captured && captured.ok && captured.data && captured.data.game) break;
         } catch (err) {
+          lastErr = err && err.message ? err.message : String(err);
           if (attempt === 2) {
-            batchState.statusMessage = `(${i + 1}/${queue.length}) Skipped ${batchState.currentTitle}: ${err.message || err}`;
+            batchState.statusMessage = `(${i + 1}/${queue.length}) Skipped ${batchState.currentTitle}: ${lastErr}`;
           }
         }
         if (attempt === 1 && !batchState.cancelRequested) {
           batchState.statusMessage = `(${i + 1}/${queue.length}) Retrying ${batchState.currentTitle}...`;
+          runLog.log('WARN', `  Attempt 1 returned no game data for ${batchState.currentTitle}; retrying...`);
           await sleep(2500);
         }
       }
@@ -228,13 +318,39 @@ async function runScheduleBatch(queue) {
         await upsertStoredGame(captured.data, 'local');
         batchState.succeeded += 1;
 
+        const paCount = (captured.data.plateAppearances || []).length;
+        const pitchCount = (captured.data.pitches || []).length;
+        const boxCount = (captured.data.boxScoreStats || []).length;
+        totalPAs += paCount;
+        totalPitches += pitchCount;
+
+        let syncStatus = 'Saved locally (auto-sync off or not signed in)';
+        let syncError = '';
         if (canAutoSync) {
           batchState.statusMessage = `(${i + 1}/${queue.length}) Syncing ${batchState.currentTitle} to Google Sheets...`;
           const syncRes = await syncBundleToSheets(captured.data, false);
-          if (syncRes.ok) batchState.synced += 1;
+          if (syncRes.ok) {
+            batchState.synced += 1;
+            syncStatus = 'Synced to Google Sheets';
+          } else {
+            syncStatus = 'Sync failed';
+            syncError = syncRes.error || 'Unknown error';
+          }
         }
+
+        runLog.logGameResult({
+          game: captured.data.game,
+          paCount,
+          pitchCount,
+          boxCount,
+          endpoints: captured.capturedEndpoints || [],
+          samplePitches: captured.data.pitches || [],
+          syncStatus,
+          syncError
+        });
       } else {
         batchState.failed += 1;
+        runLog.log('WARN', `  Failed to capture ${batchState.currentTitle}: ${lastErr || 'No plays or box score stats detected'}`);
       }
 
       batchState.processed += 1;
@@ -250,13 +366,26 @@ async function runScheduleBatch(queue) {
         (canAutoSync ? ` • ${batchState.synced} synced to Sheets.` : ' • saved locally.');
     }
   } catch (err) {
-    batchState.statusMessage = `Batch error: ${err && err.message ? err.message : String(err)}`;
+    const errMsg = err && err.message ? err.message : String(err);
+    batchState.statusMessage = `Batch error: ${errMsg}`;
+    runLog.log('ERROR', `Fatal batch error: ${errMsg}`);
   } finally {
     if (helperTab && helperTab.id) {
       try {
         await extApi.tabs.remove(helperTab.id);
       } catch (_) {}
     }
+    const finalized = runLog.finalize({
+      Status: batchState.cancelRequested ? 'Stopped' : 'Completed',
+      Games_Processed: `${batchState.processed}/${batchState.total}`,
+      Games_Captured: batchState.succeeded,
+      Games_Failed: batchState.failed,
+      Games_Synced: batchState.synced,
+      Total_Plate_Appearances: totalPAs,
+      Total_Pitches: totalPitches
+    });
+    await saveAndEmitRunLog(finalized, settings);
+    batchState.lastLogFilename = finalized.filename;
     batchState.helperTabId = null;
     batchState.running = false;
   }
@@ -271,7 +400,8 @@ function getBatchSnapshot() {
     failed: batchState.failed,
     synced: batchState.synced,
     currentTitle: batchState.currentTitle,
-    statusMessage: batchState.statusMessage
+    statusMessage: batchState.statusMessage,
+    lastLogFilename: batchState.lastLogFilename
   };
 }
 
@@ -364,11 +494,47 @@ async function handleMessage(message) {
       const settings = await getSettings();
       const token = await self.GCSheetsOAuth.getSessionToken();
       const shouldSync = Boolean(message.autoSync && settings.autoSyncOnCapture && settings.spreadsheetId && token);
+
+      const runLog = self.GCRunLogger.createRunLog('single-game', {
+        version: getAppVersion(),
+        spreadsheetId: settings.spreadsheetId,
+        spreadsheetTitle: settings.spreadsheetTitle
+      });
+
+      const paCount = (bundle.plateAppearances || []).length;
+      const pitchCount = (bundle.pitches || []).length;
+      const boxCount = (bundle.boxScoreStats || []).length;
+
+      let syncRes = null;
+      let syncStatus = 'Saved locally (auto-sync off or not signed in)';
       if (shouldSync) {
-        const syncRes = await syncBundleToSheets(bundle, false);
-        return { ok: true, saved: true, synced: syncRes.ok, syncError: syncRes.error || null };
+        syncRes = await syncBundleToSheets(bundle, false);
+        syncStatus = syncRes.ok ? 'Synced to Google Sheets' : 'Sync failed';
       }
-      return { ok: true, saved: true, synced: false };
+
+      runLog.logGameResult({
+        game: bundle.game,
+        paCount,
+        pitchCount,
+        boxCount,
+        endpoints: message.capturedEndpoints || [],
+        samplePitches: bundle.pitches || [],
+        syncStatus,
+        syncError: syncRes && !syncRes.ok ? syncRes.error : ''
+      });
+
+      const finalized = runLog.finalize({
+        Status: syncRes && !syncRes.ok ? 'Saved (Sync Error)' : (syncRes && syncRes.ok ? 'Captured & Synced' : 'Saved Locally'),
+        Plate_Appearances: paCount,
+        Pitches: pitchCount,
+        Box_Score_Rows: boxCount
+      });
+      await saveAndEmitRunLog(finalized, settings);
+
+      if (shouldSync) {
+        return { ok: true, saved: true, synced: syncRes.ok, syncError: syncRes.error || null, logFilename: finalized.filename };
+      }
+      return { ok: true, saved: true, synced: false, logFilename: finalized.filename };
     }
 
     case 'GC_START_BATCH_CAPTURE': {
@@ -398,7 +564,12 @@ async function handleMessage(message) {
         };
       }
 
-      runScheduleBatch(filtered);
+      runScheduleBatch(filtered, {
+        discoveredCount: incoming.length,
+        gameTypeFilter: typeFilter,
+        skipCaptured: Boolean(message.skipCaptured),
+        onlyCompleted: Boolean(message.onlyCompleted)
+      });
       return { ok: true, queued: filtered.length, batch: getBatchSnapshot() };
     }
 
@@ -426,14 +597,51 @@ async function handleMessage(message) {
       if (!all.length) {
         return { ok: true, total: 0, succeeded: 0, results: [] };
       }
+      const settings = await getSettings();
+      const runLog = self.GCRunLogger.createRunLog('sync-all', {
+        version: getAppVersion(),
+        spreadsheetId: settings.spreadsheetId,
+        spreadsheetTitle: settings.spreadsheetTitle
+      });
+      runLog.log('INFO', `Syncing ${all.length} locally stored game(s) to Google Sheets...`);
+
       await ensureAuthToken(true);
       const results = [];
+      let totalPAs = 0;
+      let totalPitches = 0;
       for (const bundle of all) {
         const r = await syncBundleToSheets(bundle, false);
         results.push({ game_id: bundle.game.game_id, ...r });
+        const paCount = (bundle.plateAppearances || []).length;
+        const pitchCount = (bundle.pitches || []).length;
+        totalPAs += paCount;
+        totalPitches += pitchCount;
+        runLog.logGameResult({
+          game: bundle.game,
+          paCount,
+          pitchCount,
+          boxCount: (bundle.boxScoreStats || []).length,
+          syncStatus: r.ok ? 'Synced to Google Sheets' : 'Sync failed',
+          syncError: r.ok ? '' : (r.error || 'Unknown error')
+        });
       }
       const succeeded = results.filter((r) => r.ok).length;
-      return { ok: succeeded === results.length, total: results.length, succeeded, results };
+      const finalized = runLog.finalize({
+        Status: succeeded === results.length ? 'Completed' : 'Partial Failure',
+        Games_Synced: `${succeeded}/${results.length}`,
+        Total_Plate_Appearances: totalPAs,
+        Total_Pitches: totalPitches
+      });
+      await saveAndEmitRunLog(finalized, settings);
+      return { ok: succeeded === results.length, total: results.length, succeeded, results, logFilename: finalized.filename };
+    }
+
+    case 'GC_GET_LAST_RUN_LOG': {
+      const logs = await getStoredRunLogs();
+      if (!logs.length) {
+        return { ok: false, error: 'No run log recorded yet. Capture or sync a game first.' };
+      }
+      return { ok: true, log: logs[0], count: logs.length };
     }
 
     case 'GC_DELETE_GAME': {
