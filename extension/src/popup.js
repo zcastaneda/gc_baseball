@@ -606,7 +606,20 @@
     });
   });
 
+  function renderAppVersion() {
+    try {
+      const version = extApi && extApi.runtime && typeof extApi.runtime.getManifest === 'function'
+        ? extApi.runtime.getManifest().version
+        : '';
+      if (!version) return;
+      const badge = $('app-version');
+      if (badge) badge.textContent = `v${version}`;
+      document.title = `GC Pitch & Play Sync v${version}`;
+    } catch (_) {}
+  }
+
   // Init
+  renderAppVersion();
   checkHostPermissions();
   refreshState();
   inspectActiveTab();
