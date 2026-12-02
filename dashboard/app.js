@@ -34,6 +34,8 @@
     source: 'sample', // 'sample' | 'extension' | 'sheets' | 'custom'
     raw: { games: [], plateAppearances: [], pitches: [] },
     filters: {
+      teamName: 'all',
+      seasonYear: 'all',
       gameType: 'all',
       gameId: 'all',
       pitcher: 'all',
@@ -276,20 +278,51 @@
   }
 
   function populateFilterDropdowns() {
+    const teamSel = $('filter-team');
+    const seasonSel = $('filter-season');
     const gameSel = $('filter-game');
     const pitchSel = $('filter-pitcher');
     const batSel = $('filter-batter');
 
+    const prevTeam = state.filters.teamName;
+    const prevSeason = state.filters.seasonYear;
     const prevGame = state.filters.gameId;
     const prevPitcher = state.filters.pitcher;
     const prevBatter = state.filters.batter;
+
+    if (teamSel) {
+      const teams = [...new Set(state.raw.games.map((g) => g.team_name).filter(Boolean))].sort();
+      teamSel.innerHTML = '<option value="all">All Teams</option>';
+      for (const t of teams) {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        teamSel.appendChild(opt);
+      }
+      teamSel.value = [...teamSel.options].some((o) => o.value === prevTeam) ? prevTeam : 'all';
+      state.filters.teamName = teamSel.value;
+    }
+
+    if (seasonSel) {
+      const seasons = [...new Set(state.raw.games.map((g) => g.season_year).filter(Boolean))].sort().reverse();
+      seasonSel.innerHTML = '<option value="all">All Seasons</option>';
+      for (const s of seasons) {
+        const opt = document.createElement('option');
+        opt.value = s;
+        opt.textContent = s;
+        seasonSel.appendChild(opt);
+      }
+      seasonSel.value = [...seasonSel.options].some((o) => o.value === prevSeason) ? prevSeason : 'all';
+      state.filters.seasonYear = seasonSel.value;
+    }
 
     gameSel.innerHTML = '<option value="all">All Games</option>';
     for (const g of state.raw.games) {
       const opt = document.createElement('option');
       opt.value = g.game_id;
       const isScrim = g.is_scrimmage === true || String(g.is_scrimmage).toLowerCase() === 'true' || g.game_type === 'scrimmage';
-      opt.textContent = `${g.game_date}${isScrim ? ' [Scrimmage]' : ''} • ${g.away_team} ${g.away_score}-${g.home_score} ${g.home_team}`;
+      const tsTag = [g.team_name, g.season_year].filter(Boolean).join(' • ');
+      opt.textContent = `${tsTag ? `[${tsTag}] ` : ''}${g.game_date}${isScrim ? ' [Scrimmage]' : ''} • ${g.away_team} ${g.away_score}-${g.home_score} ${g.home_team}`;
       gameSel.appendChild(opt);
     }
 
@@ -349,13 +382,16 @@
     const f = state.filters;
 
     const games = state.raw.games.filter((g) => {
+      if (f.teamName !== 'all' && (g.team_name || '') !== f.teamName) return false;
+      if (f.seasonYear !== 'all' && (g.season_year || '') !== f.seasonYear) return false;
       if (f.gameType === 'regular' && isGameScrimmage(g)) return false;
       if (f.gameType === 'scrimmage' && !isGameScrimmage(g)) return false;
       if (f.gameId !== 'all' && g.game_id !== f.gameId) return false;
       return true;
     });
 
-    const allowedGameIds = f.gameType !== 'all' ? new Set(games.map((g) => g.game_id)) : null;
+    const hasGameLevelFilter = f.teamName !== 'all' || f.seasonYear !== 'all' || f.gameType !== 'all';
+    const allowedGameIds = hasGameLevelFilter ? new Set(games.map((g) => g.game_id)) : null;
 
     const pitches = state.raw.pitches.filter((p) => {
       if (allowedGameIds && !allowedGameIds.has(p.game_id)) return false;
@@ -866,6 +902,20 @@
     pushActiveGamesToSheets();
   });
 
+  const teamSel = $('filter-team');
+  if (teamSel) {
+    teamSel.addEventListener('change', (e) => {
+      state.filters.teamName = e.target.value;
+      renderAll();
+    });
+  }
+  const seasonSel = $('filter-season');
+  if (seasonSel) {
+    seasonSel.addEventListener('change', (e) => {
+      state.filters.seasonYear = e.target.value;
+      renderAll();
+    });
+  }
   const gtSel = $('filter-game-type');
   if (gtSel) {
     gtSel.addEventListener('change', (e) => {
@@ -902,6 +952,8 @@
 
   $('btn-reset-filters').addEventListener('click', () => {
     state.filters = {
+      teamName: 'all',
+      seasonYear: 'all',
       gameType: 'all',
       gameId: 'all',
       pitcher: 'all',
@@ -911,6 +963,8 @@
       exactCount: null,
       search: ''
     };
+    if ($('filter-team')) $('filter-team').value = 'all';
+    if ($('filter-season')) $('filter-season').value = 'all';
     if ($('filter-game-type')) $('filter-game-type').value = 'all';
     $('filter-game').value = 'all';
     $('filter-pitcher').value = 'all';

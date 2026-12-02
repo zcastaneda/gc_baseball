@@ -65,7 +65,7 @@
 
       log(
         'INFO',
-        `Game ${g.game_id || '(unknown)'} | ${matchup} | date=${g.game_date || '?'} | type=${gameType} | source=${g.source || '?'} | PA=${paCount} | Pitches=${pitchCount} | BoxRows=${boxCount}`
+        `Game ${g.game_id || '(unknown)'} | team=${g.team_name || '?'} | season=${g.season_year || '?'} | ${matchup} | date=${g.game_date || '?'} | type=${gameType} | source=${g.source || '?'} | PA=${paCount} | Pitches=${pitchCount} | BoxRows=${boxCount}`
       );
 
       if (paCount > 0 && pitchCount === 0) {

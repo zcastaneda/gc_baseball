@@ -562,4 +562,113 @@ test('generates timestamped per-run .log files with sanitized endpoints and pitc
   assert.ok(record.content.includes('Robb Talbott'));
 });
 
+test('extracts and stamps team_name and season_year across games, PAs, pitches, box scores, schedule, and Sheets summaries for multi-team pulls', () => {
+  const SheetsOAuth = require('../extension/src/sheets-oauth.js');
+
+  assert.equal(GCParser.formatSeasonYear('fall', 2026), 'Fall 2026');
+  assert.equal(GCParser.formatSeasonYear('2026 spring', ''), 'Spring 2026');
+  assert.equal(GCParser.formatSeasonYear('', '', '2026-09-14'), '2026');
+
+  const multiTeamPayloads = [
+    {
+      url: 'https://api.team-manager.gc.com/me/teams',
+      data: [
+        { id: 'team-eagles', name: 'Oakridge Eagles 14U', season_name: 'fall', season_year: 2026 },
+        { id: 'team-wolves', name: 'Westside Wolves 15U', season_name: 'spring', season_year: 2027 }
+      ]
+    },
+    {
+      url: 'https://api.team-manager.gc.com/teams/team-eagles/schedule',
+      data: [
+        {
+          event: { id: 'evt-multi-1', event_type: 'game', status: 'completed', start: { datetime: '2026-09-14T18:00:00Z' } },
+          pregame_data: { opponent_name: 'Rivals', score: '5-3' }
+        }
+      ]
+    },
+    {
+      url: 'https://api.team-manager.gc.com/game-stream-processing/evt-multi-1/plays',
+      data: {
+        plays: [
+          {
+            inning: 1,
+            half: 'Top',
+            outs: 0,
+            final_details: [{ template: 'Zack Castaneda singles to center field, Robb Talbott pitching' }],
+            at_plate_details: [{ template: 'Ball 1' }, { template: 'Strike 1 looking' }]
+          }
+        ]
+      }
+    }
+  ];
+
+  // Schedule discovery captures teamName & seasonYear for team-eagles
+  const sched = GCParser.extractScheduleFromPayloads(
+    multiTeamPayloads,
+    'https://web.gc.com/teams/team-eagles/schedule'
+  );
+  assert.equal(sched.teamName, 'Oakridge Eagles 14U');
+  assert.equal(sched.seasonYear, 'Fall 2026');
+  assert.equal(sched.games[0].teamName, 'Oakridge Eagles 14U');
+  assert.equal(sched.games[0].seasonYear, 'Fall 2026');
+
+  // Game parsing stamps team_name & season_year onto game, every PA, and every pitch
+  const parsed = GCParser.parseGameChangerPayloads(multiTeamPayloads, {
+    source_url: 'https://web.gc.com/teams/team-eagles/schedule/evt-multi-1',
+    game_date: '2026-09-14'
+  });
+  assert.equal(parsed.game.team_name, 'Oakridge Eagles 14U');
+  assert.equal(parsed.game.season_year, 'Fall 2026');
+  assert.equal(parsed.plateAppearances[0].team_name, 'Oakridge Eagles 14U');
+  assert.equal(parsed.plateAppearances[0].season_year, 'Fall 2026');
+  assert.equal(parsed.pitches.length, 3);
+  for (const p of parsed.pitches) {
+    assert.equal(p.team_name, 'Oakridge Eagles 14U');
+    assert.equal(p.season_year, 'Fall 2026');
+  }
+
+  // Box score rows also carry team_name & season_year
+  const box = GCParser.normalizeBoxScoreRows(
+    [{ player: 'Robb Talbott', IP: '1.0', '#P': 15, S: 10, SO: 2 }],
+    { game_id: 'evt-multi-1', game_date: '2026-09-14', team_name: 'Oakridge Eagles 14U', season_year: 'Fall 2026' }
+  );
+  assert.equal(box[0].team_name, 'Oakridge Eagles 14U');
+  assert.equal(box[0].season_year, 'Fall 2026');
+
+  // Verify Google Sheets headers include team_name & season_year on all data tabs
+  for (const tab of ['Games', 'Plate_Appearances', 'Pitches', 'Box_Score_Stats']) {
+    assert.ok(SheetsOAuth.HEADERS[tab].includes('team_name'), `Missing team_name on ${tab}`);
+    assert.ok(SheetsOAuth.HEADERS[tab].includes('season_year'), `Missing season_year on ${tab}`);
+  }
+
+  // Verify Pitcher_Summary & Batter_Summary separate the same player across two teams/seasons
+  const pasTwoTeams = [
+    ...parsed.plateAppearances,
+    {
+      ...parsed.plateAppearances[0],
+      pa_id: 'evt-multi-2-PA-001',
+      game_id: 'evt-multi-2',
+      team_name: 'Westside Wolves 15U',
+      season_year: 'Spring 2027'
+    }
+  ];
+  const pitchesTwoTeams = [
+    ...parsed.pitches,
+    ...parsed.pitches.map((p, i) => ({
+      ...p,
+      pitch_id: `evt-multi-2-P-${i + 1}`,
+      pa_id: 'evt-multi-2-PA-001',
+      game_id: 'evt-multi-2',
+      team_name: 'Westside Wolves 15U',
+      season_year: 'Spring 2027'
+    }))
+  ];
+  const summaries = SheetsOAuth.computeSummaryTables(pasTwoTeams, pitchesTwoTeams, []);
+  assert.equal(summaries.pitcherTable.length, 3); // header + 2 separate (Team, Season-Year, Pitcher) rows
+  assert.equal(summaries.batterTable.length, 3);  // header + 2 separate (Team, Season-Year, Batter) rows
+  assert.equal(summaries.pitcherTable[0][0], 'Team');
+  assert.equal(summaries.pitcherTable[0][1], 'Season-Year');
+});
+
+
 
