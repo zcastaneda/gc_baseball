@@ -331,3 +331,184 @@ test('falls back to JSON-stringified /events pitch stream when /plays lacks pitc
   assert.equal(enriched.find((r) => r.player === 'Drew Callahan').strikes, 34);
   assert.equal(enriched.find((r) => r.player === 'Marcus Vance').pitches, 4);
 });
+
+test('never emits fake 0-0 pitches from final_details outcome sentences, extracts pitcher names, and uses real /events pitches over schedule endpoints', () => {
+  // Exact real-world sentences from game 0d19e543-1732-4e3a-8ea6-78cb3e7cd7e1
+  const sentences = [
+    'Zack Castaneda strikes out swinging, Robb Talbott pitching',
+    'Dustin Moeller is out on foul tip, Garrett Hays pitching',
+    'Robb Talbott is hit by pitch, Garrett Hays pitching',
+    'Josh Adams strikes out looking, Garrett Hays pitching'
+  ];
+  for (const s of sentences) {
+    assert.equal(GCParser.isOutcomeSentence(s), true, `Expected outcome sentence: ${s}`);
+    assert.equal(GCParser.classifyPitch(s), null, `Must not classify outcome sentence as pitch: ${s}`);
+  }
+  assert.equal(GCParser.extractPitcherFromText(sentences[0]), 'Robb Talbott');
+  assert.equal(GCParser.extractPitcherFromText(sentences[1]), 'Garrett Hays');
+
+  const playsOnly = [
+    {
+      url: 'https://api.team-manager.gc.com/game-stream-processing/0d19e543-1732-4e3a-8ea6-78cb3e7cd7e1/plays',
+      data: {
+        plays: [
+          {
+            inning: 2,
+            half: 'Top',
+            outs: 2,
+            final_details: [
+              { template: 'Zack Castaneda strikes out swinging, Robb Talbott pitching' },
+              { template: 'Half inning ends' }
+            ]
+          },
+          {
+            inning: 5,
+            half: 'Bottom',
+            outs: 1,
+            final_details: [
+              { template: 'Dustin Moeller is out on foul tip, Garrett Hays pitching' },
+              { template: '2 outs' }
+            ]
+          },
+          {
+            inning: 5,
+            half: 'Bottom',
+            outs: 1,
+            final_details: [
+              { template: 'Robb Talbott is hit by pitch, Garrett Hays pitching' },
+              { template: 'Runner on 1st' }
+            ]
+          }
+        ]
+      }
+    }
+  ];
+
+  // With only summary /plays (no pitch array), pitches MUST be 0 (not bogus 1-pitch outcome rows) and pitcher names MUST be extracted
+  const parsedPlaysOnly = GCParser.parseGameChangerPayloads(playsOnly, { game_date: '2026-09-14' });
+  assert.equal(parsedPlaysOnly.pitches.length, 0);
+  assert.equal(parsedPlaysOnly.plateAppearances.length, 3);
+  assert.equal(parsedPlaysOnly.plateAppearances[0].pitcher, 'Robb Talbott');
+  assert.equal(parsedPlaysOnly.plateAppearances[1].pitcher, 'Garrett Hays');
+  assert.equal(parsedPlaysOnly.plateAppearances[1].outcome_category, 'K');
+  assert.equal(parsedPlaysOnly.plateAppearances[2].pitcher, 'Garrett Hays');
+
+  // Now include a distracting team schedule payload BEFORE the real /game-streams/.../events pitch stream
+  const fullPayloads = [
+    {
+      url: 'https://api.team-manager.gc.com/teams/team-1/schedule',
+      data: [
+        {
+          event: { id: '0d19e543-1732-4e3a-8ea6-78cb3e7cd7e1', event_type: 'game', status: 'completed' },
+          pregame_data: { opponent_name: 'Rivals' }
+        }
+      ]
+    },
+    ...playsOnly,
+    {
+      url: 'https://api.team-manager.gc.com/game-streams/0d19e543-1732-4e3a-8ea6-78cb3e7cd7e1/events',
+      data: [
+        { event_data: JSON.stringify({ code: 'new_inning', attributes: { inning: 2, half: 'Top' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Zack Castaneda', pitch_result: 'ball' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Zack Castaneda', pitch_result: 'called_strike' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Zack Castaneda', pitch_result: 'foul_ball' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Zack Castaneda', pitch_result: 'swinging_strike' } }) },
+        { event_data: JSON.stringify({ code: 'new_inning', attributes: { inning: 5, half: 'Bottom' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Dustin Moeller', pitch_result: 'ball' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Dustin Moeller', pitch_result: 'called_strike' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Dustin Moeller', pitch_result: 'called_strike' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Dustin Moeller', pitch_result: 'swinging_strike' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Robb Talbott', pitch_result: 'ball' } }) },
+        { event_data: JSON.stringify({ code: 'pitch', attributes: { batter: 'Robb Talbott', pitch_result: 'hit_by_pitch' } }) }
+      ]
+    }
+  ];
+
+  const parsedFull = GCParser.parseGameChangerPayloads(fullPayloads, { game_date: '2026-09-14' });
+  assert.equal(parsedFull.pitches.length, 10);
+  assert.equal(parsedFull.plateAppearances.length, 3);
+  // Real pitcher names enriched from /plays onto /events pitches & PAs
+  assert.equal(parsedFull.pitches[0].pitcher, 'Robb Talbott');
+  assert.equal(parsedFull.pitches[4].pitcher, 'Garrett Hays');
+  assert.equal(parsedFull.pitches[9].pitcher, 'Garrett Hays');
+  // Accurate count progression for Zack Castaneda's 4-pitch K
+  const zackPitches = parsedFull.pitches.filter((p) => p.batter === 'Zack Castaneda');
+  assert.deepEqual(zackPitches.map((p) => p.count_before), ['0-0', '1-0', '1-1', '1-2']);
+  assert.deepEqual(zackPitches.map((p) => p.pitch_in_pa), [1, 2, 3, 4]);
+});
+
+test('extracts every pitch from /plays at_plate_details including terminal In Play pitches and handles web.gc.com card-order DOM', () => {
+  const playsWithAtPlate = [
+    {
+      url: 'https://api.team-manager.gc.com/game-stream-processing/game-atplate-1/plays',
+      data: {
+        plays: [
+          {
+            inning: 1,
+            half: 'Top',
+            outs: 0,
+            final_details: [{ template: 'Colin Estes singles on a line drive to center field, Robb Talbott pitching' }],
+            at_plate_details: [
+              { template: 'Ball 1' },
+              { template: 'Strike 1 looking' },
+              { template: 'Foul' }
+            ]
+          },
+          {
+            inning: 1,
+            half: 'Top',
+            outs: 0,
+            final_details: [{ template: 'Zack Castaneda grounds out to shortstop, Robb Talbott pitching' }],
+            at_plate_details: [] // First-pitch 0-0 ball in play
+          }
+        ]
+      }
+    }
+  ];
+
+  const parsed = GCParser.parseGameChangerPayloads(playsWithAtPlate, { game_date: '2026-09-14' });
+  assert.equal(parsed.plateAppearances.length, 2);
+  assert.equal(parsed.pitches.length, 5); // 3 pre-pitches + 1 In Play for Colin, 1 first-pitch In Play for Zack
+  assert.deepEqual(
+    parsed.pitches.filter((p) => p.batter === 'Colin Estes').map((p) => `${p.count_before}:${p.pitch_result}`),
+    ['0-0:Ball', '1-0:Called Strike', '1-1:Foul', '1-2:In Play']
+  );
+  assert.deepEqual(
+    parsed.pitches.filter((p) => p.batter === 'Zack Castaneda').map((p) => `${p.count_before}:${p.pitch_result}`),
+    ['0-0:In Play']
+  );
+  assert.equal(parsed.pitches[0].pitcher, 'Robb Talbott');
+
+  // Expanded web.gc.com Plays DOM in card order (outcome sentence ABOVE its expanded pitch list)
+  const cardDomText = `
+Top 2nd
+Zack Castaneda strikes out swinging, Robb Talbott pitching
+Ball 1
+Strike 1 looking
+Foul
+Strike 3 swinging
+Colin Estes singles on a ground ball to shortstop, Robb Talbott pitching
+Ball 1
+Strike 1 swinging
+`;
+  const domParsed = GCParser.parsePlayByPlayText(cardDomText, { game_id: 'dom-card-1', game_date: '2026-09-14' });
+  assert.equal(domParsed.plateAppearances.length, 2);
+  assert.equal(domParsed.pitches.length, 7); // 4 pitches for Zack K + 2 pre-pitches + 1 In Play for Colin 1B
+  assert.equal(domParsed.pitches[0].batter, 'Zack Castaneda');
+  assert.equal(domParsed.pitches[0].pitcher, 'Robb Talbott');
+  assert.deepEqual(
+    domParsed.pitches.filter((p) => p.batter === 'Colin Estes').map((p) => `${p.count_before}:${p.pitch_result}`),
+    ['0-0:Ball', '1-0:Swinging Strike', '1-1:In Play']
+  );
+
+  // Collapsed Plays DOM with 0 pitch lines returns 0 pitches (so content.js knows to expand cards!)
+  const collapsedDomText = `
+Top 2nd
+Zack Castaneda strikes out swinging, Robb Talbott pitching
+Colin Estes singles on a ground ball to shortstop, Robb Talbott pitching
+`;
+  const collapsedParsed = GCParser.parsePlayByPlayText(collapsedDomText, { game_id: 'dom-collapsed-1', game_date: '2026-09-14' });
+  assert.equal(collapsedParsed.plateAppearances.length, 2);
+  assert.equal(collapsedParsed.pitches.length, 0);
+});
+
